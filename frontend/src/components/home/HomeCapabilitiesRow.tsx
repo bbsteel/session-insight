@@ -12,7 +12,7 @@ interface HomeCapabilitiesRowProps {
   onToggleFocus: (kind: 'tool' | 'skill', name: string) => void
 }
 
-const DEFAULT_VISIBLE_ITEMS = 8
+const DEFAULT_VISIBLE_ITEMS = 12
 
 export default function HomeCapabilitiesRow({
   tools,
@@ -115,7 +115,7 @@ function RankedGridCard({
         {rows.length === 0 ? (
           <p className="py-5 text-center text-helper text-[var(--text-muted)]">{emptyText}</p>
         ) : (
-          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 2xl:grid-cols-3 min-[2100px]:grid-cols-4">
             {visible.map(row => {
               const isSelected = selected === row.name
               const pct = Math.max(5, Math.round((row.count / maxCount) * 100))

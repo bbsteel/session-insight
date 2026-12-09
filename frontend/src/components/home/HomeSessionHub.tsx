@@ -19,6 +19,7 @@ type SessionTab = 'recent' | 'starred'
 
 const DEFAULT_VISIBLE_SESSIONS = 8
 const DEFAULT_VISIBLE_ATTENTION = 3
+const WIDE_VISIBLE_ATTENTION = 6
 
 export default function HomeSessionHub({
   live,
@@ -36,10 +37,10 @@ export default function HomeSessionHub({
   const hasAttention = live.length > 0 || unfinished.length > 0
   const activeList = tab === 'recent' ? recent : starred
   const visibleSessions = sessionsExpanded ? activeList : activeList.slice(0, DEFAULT_VISIBLE_SESSIONS)
-  const visibleUnfinished = unfinishedExpanded ? unfinished : unfinished.slice(0, DEFAULT_VISIBLE_ATTENTION)
+  const visibleUnfinished = unfinishedExpanded ? unfinished : unfinished.slice(0, WIDE_VISIBLE_ATTENTION)
 
   return (
-    <div className="space-y-4">
+    <div className={hasAttention ? 'grid grid-cols-1 items-start gap-4 2xl:grid-cols-2' : 'space-y-4'}>
       {hasAttention && (
         <BentoCard testId="home-attention" className="overflow-hidden">
           <CardHeader
@@ -111,8 +112,11 @@ export default function HomeSessionHub({
                   </div>
                 )}
                 <ul className="space-y-0.5">
-                  {visibleUnfinished.map(session => (
-                    <li key={`unfinished:${session.agent_type}:${session.id}`}>
+                  {visibleUnfinished.map((session, idx) => (
+                    <li
+                      key={`unfinished:${session.agent_type}:${session.id}`}
+                      className={!unfinishedExpanded && idx >= DEFAULT_VISIBLE_ATTENTION ? 'hidden 2xl:block' : ''}
+                    >
                       <button
                         type="button"
                         onClick={event => onOpen(event, session)}
@@ -147,7 +151,11 @@ export default function HomeSessionHub({
                   ))}
                 </ul>
                 {unfinished.length > DEFAULT_VISIBLE_ATTENTION && (
-                  <div className="px-2 pt-1.5">
+                  <div
+                    className={`px-2 pt-1.5 ${
+                      unfinished.length <= WIDE_VISIBLE_ATTENTION ? '2xl:hidden' : ''
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => setUnfinishedExpanded(value => !value)}

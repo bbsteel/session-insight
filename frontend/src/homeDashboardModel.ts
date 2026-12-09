@@ -151,10 +151,50 @@ export function totalHealthEvents(health: HomeReport['health']): number {
   )
 }
 
-/** Short human date range label from the report's days array (e.g. "11-18 – 11-24"). */
+/** Short human date range label from the report's days array (e.g. "11-18 – 11-24" or "2025-11-18 – 2026-01-05"). */
 export function formatDaySpan(days: HomeDay[]): string {
   if (days.length === 0) return ''
-  const first = days[0].date.slice(5)
-  const last = days[days.length - 1].date.slice(5)
-  return first === last ? first : `${first} – ${last}`
+  const firstFull = days[0].date
+  const lastFull = days[days.length - 1].date
+  if (firstFull === lastFull) return firstFull
+  const crossYear = firstFull.slice(0, 4) !== lastFull.slice(0, 4)
+  if (crossYear) return `${firstFull} – ${lastFull}`
+  return `${firstFull.slice(5)} – ${lastFull.slice(5)}`
+}
+
+/** Format an X-axis tick label concisely, showing YY-MM-DD when the span crosses years. */
+export function formatDayTickLabel(date: string, crossYear: boolean): string {
+  return crossYear ? date.slice(2) : date.slice(5)
+}
+
+/** Format a local Date object as YYYY-MM-DD. */
+export function formatLocalDateISO(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+export type CalendarShortcut = 'this_week' | 'this_month' | 'this_year'
+
+/** Compute inclusive YYYY-MM-DD custom bounds for common calendar shortcuts. */
+export function resolveCalendarShortcut(
+  shortcut: CalendarShortcut,
+  now: Date = new Date(),
+): { from: string; to: string } {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const to = formatLocalDateISO(today)
+  if (shortcut === 'this_week') {
+    // Monday-based week start
+    const dayOfWeek = today.getDay()
+    const daysSinceMonday = (dayOfWeek + 6) % 7
+    const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysSinceMonday)
+    return { from: formatLocalDateISO(monday), to }
+  }
+  if (shortcut === 'this_month') {
+    const first = new Date(today.getFullYear(), today.getMonth(), 1)
+    return { from: formatLocalDateISO(first), to }
+  }
+  const jan1 = new Date(today.getFullYear(), 0, 1)
+  return { from: formatLocalDateISO(jan1), to }
 }

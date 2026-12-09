@@ -167,6 +167,9 @@ export interface HomeReport {
   generated_at: string
   timezone: string
   window_days: number
+  all_time?: boolean
+  from?: string
+  to?: string
   day?: string
   project?: string
   agent?: string
@@ -203,7 +206,10 @@ export interface HomeReport {
 }
 
 export interface HomeQuery {
-  windowDays: 7 | 30
+  /** Rolling window in days; 0 represents all-time. Ignored when from/to is set. */
+  windowDays: number
+  from: string
+  to: string
   day: string
   project: string
   agent: string
@@ -212,11 +218,19 @@ export interface HomeQuery {
 }
 
 export function emptyHomeQuery(): HomeQuery {
-  return { windowDays: 7, day: '', project: '', agent: '', focusKind: '', focusValue: '' }
+  return { windowDays: 7, from: '', to: '', day: '', project: '', agent: '', focusKind: '', focusValue: '' }
 }
 
 export async function fetchHome(query: HomeQuery, signal?: AbortSignal): Promise<HomeReport> {
-  const params = new URLSearchParams({ days: String(query.windowDays) })
+  const params = new URLSearchParams()
+  if (query.from || query.to) {
+    if (query.from) params.set('from', query.from)
+    if (query.to) params.set('to', query.to)
+  } else if (query.windowDays === 0) {
+    params.set('days', 'all')
+  } else {
+    params.set('days', String(query.windowDays))
+  }
   if (query.day) params.set('day', query.day)
   if (query.project) params.set('project', query.project)
   if (query.agent) params.set('agent', query.agent)

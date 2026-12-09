@@ -119,8 +119,8 @@ export function HomeLoadingSkeleton() {
           </div>
         ))}
       </div>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <div className="space-y-4 xl:col-span-8">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
+        <div className="min-w-0 space-y-4">
           <div className="h-[272px] animate-pulse rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-4">
             <div className="h-4 w-28 rounded bg-[var(--bg-inset)]" />
             <div className="mt-6 h-[176px] rounded-lg bg-[var(--bg-inset)]" />
@@ -134,7 +134,7 @@ export function HomeLoadingSkeleton() {
             </div>
           </div>
         </div>
-        <div className="space-y-4 xl:col-span-4">
+        <div className="min-w-0 space-y-4">
           <div className="h-[180px] animate-pulse rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-4" />
           <div className="h-[168px] animate-pulse rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-4" />
           <div className="h-[224px] animate-pulse rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-4" />

@@ -113,3 +113,44 @@ func TestAbsorbChildKeepsRootPopulation(t *testing.T) {
 		t.Fatalf("absorb = %+v", parent)
 	}
 }
+
+func TestAggregateFlexibleTimeRanges(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 9, 15, 0, 0, 0, loc)
+	today := time.Date(2026, 12, 9, 9, 0, 0, 0, loc)
+	daysAgo10 := time.Date(2026, 11, 29, 10, 0, 0, 0, loc)
+	daysAgo60 := time.Date(2026, 10, 10, 10, 0, 0, 0, loc)
+	facts := []SessionFact{
+		{ID: "today", AgentType: "codex", Project: "si", UpdatedAt: today, Turns: []time.Time{today}},
+		{ID: "d10", AgentType: "codex", Project: "si", UpdatedAt: daysAgo10, Turns: []time.Time{daysAgo10}},
+		{ID: "d60", AgentType: "claude", Project: "si", UpdatedAt: daysAgo60, Turns: []time.Time{daysAgo60}},
+	}
+
+	r1 := Aggregate(facts, Query{WindowDays: 1, Now: now, Location: loc}, now)
+	if len(r1.Days) != 1 || r1.Summary.Sessions != 1 {
+		t.Fatalf("days=1: len(days)=%d sessions=%d", len(r1.Days), r1.Summary.Sessions)
+	}
+
+	r14 := Aggregate(facts, Query{WindowDays: 14, Now: now, Location: loc}, now)
+	if len(r14.Days) != 14 || r14.Summary.Sessions != 2 {
+		t.Fatalf("days=14: len(days)=%d sessions=%d", len(r14.Days), r14.Summary.Sessions)
+	}
+
+	r90 := Aggregate(facts, Query{WindowDays: 90, Now: now, Location: loc}, now)
+	if len(r90.Days) != 90 || r90.Summary.Sessions != 3 {
+		t.Fatalf("days=90: len(days)=%d sessions=%d", len(r90.Days), r90.Summary.Sessions)
+	}
+
+	rAll := Aggregate(facts, Query{AllTime: true, Now: now, Location: loc}, now)
+	if !rAll.AllTime || rAll.Summary.Sessions != 3 {
+		t.Fatalf("all-time: all_time=%v sessions=%d", rAll.AllTime, rAll.Summary.Sessions)
+	}
+	if len(rAll.Days) != 61 || rAll.Days[0].Date != "2026-10-10" || rAll.Days[len(rAll.Days)-1].Date != "2026-12-09" {
+		t.Fatalf("all-time days = %d (%s..%s)", len(rAll.Days), rAll.Days[0].Date, rAll.Days[len(rAll.Days)-1].Date)
+	}
+
+	rCustom := Aggregate(facts, Query{From: "2026-11-25", To: "2026-12-01", Now: now, Location: loc}, now)
+	if rCustom.From != "2026-11-25" || rCustom.To != "2026-12-01" || len(rCustom.Days) != 7 || rCustom.Summary.Sessions != 1 {
+		t.Fatalf("custom range: from=%s to=%s days=%d sessions=%d", rCustom.From, rCustom.To, len(rCustom.Days), rCustom.Summary.Sessions)
+	}
+}

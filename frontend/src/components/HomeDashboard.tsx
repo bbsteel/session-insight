@@ -21,6 +21,7 @@ import HomeCapabilitiesRow from './home/HomeCapabilitiesRow'
 import { HomeLoadingSkeleton, KpiCard } from './home/HomePrimitives'
 import HomeSessionHub from './home/HomeSessionHub'
 import HomeTelemetryRail from './home/HomeTelemetryRail'
+import HomeTimeRangeControl from './home/HomeTimeRangeControl'
 
 interface HomeDashboardProps {
   query: HomeQuery
@@ -126,7 +127,7 @@ export default function HomeDashboard({
       <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[1360px] space-y-4 px-5 py-5">
+        <div className="w-full space-y-4 px-5 py-5 xl:px-6">
           {/* Header & Window Controls */}
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2.5">
@@ -162,22 +163,11 @@ export default function HomeDashboard({
               )}
             </div>
 
-            <div
-              className="inline-flex rounded-lg border border-[var(--border-muted)] bg-[var(--bg-inset)] p-0.5"
-              role="group"
-              aria-label={t('home.title')}
-            >
-              <WindowButton
-                active={query.windowDays === 7 && !query.day}
-                label={t('home.days7')}
-                onClick={() => onQueryChange({ ...query, windowDays: 7, day: '' })}
-              />
-              <WindowButton
-                active={query.windowDays === 30 && !query.day}
-                label={t('home.days30')}
-                onClick={() => onQueryChange({ ...query, windowDays: 30, day: '' })}
-              />
-            </div>
+            <HomeTimeRangeControl
+              query={query}
+              reportDays={report?.days}
+              onQueryChange={onQueryChange}
+            />
           </header>
 
           {/* Active Filter Ribbon */}
@@ -360,9 +350,9 @@ export default function HomeDashboard({
                 />
               </section>
 
-              {/* Main 12-Column Bento Workspace */}
-              <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-                <div className="space-y-4 xl:col-span-8">
+              {/* Main Full-Width Adaptive Bento Workspace */}
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px] min-[2100px]:grid-cols-[minmax(0,1fr)_440px]">
+                <div className="min-w-0 space-y-4">
                   <HomeActivityCard
                     days={report.days}
                     selectedDay={query.day}
@@ -378,7 +368,7 @@ export default function HomeDashboard({
                   />
                 </div>
 
-                <div className="xl:col-span-4">
+                <div className="min-w-0">
                   <HomeTelemetryRail
                     quotas={quotas}
                     quotasLoading={quotasLoading}
@@ -418,31 +408,6 @@ export default function HomeDashboard({
         </div>
       </div>
     </main>
-  )
-}
-
-function WindowButton({
-  active,
-  label,
-  onClick,
-}: {
-  active: boolean
-  label: string
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`h-7 rounded-md px-3 text-helper font-medium transition-colors ${
-        active
-          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
-          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-      }`}
-    >
-      {label}
-    </button>
   )
 }
 

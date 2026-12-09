@@ -179,11 +179,46 @@ func readerByAgent(readers []reader.BaseSessionReader, agentType string) reader.
 func parseHomeQuery(values url.Values, now time.Time) (home.Query, error) {
 	query := home.Query{WindowDays: 7, Now: now, Location: time.Local}
 	if raw := values.Get("days"); raw != "" {
-		days, err := strconv.Atoi(raw)
-		if err != nil || (days != 7 && days != 30) {
-			return home.Query{}, errHomeQuery("days must be 7 or 30")
+		if raw == "all" || raw == "0" {
+			query.AllTime = true
+			query.WindowDays = 0
+		} else {
+			days, err := strconv.Atoi(raw)
+			if err != nil || days < 1 || days > 366 {
+				return home.Query{}, errHomeQuery("days must be 1..366 or all")
+			}
+			query.WindowDays = days
 		}
-		query.WindowDays = days
+	}
+	fromRaw := values.Get("from")
+	toRaw := values.Get("to")
+	if fromRaw != "" || toRaw != "" {
+		var fromDay, toDay time.Time
+		if fromRaw != "" {
+			parsed, err := time.ParseInLocation("2006-01-02", fromRaw, time.Local)
+			if err != nil {
+				return home.Query{}, errHomeQuery("from must be YYYY-MM-DD")
+			}
+			fromDay = parsed
+			query.From = fromRaw
+		}
+		if toRaw != "" {
+			parsed, err := time.ParseInLocation("2006-01-02", toRaw, time.Local)
+			if err != nil {
+				return home.Query{}, errHomeQuery("to must be YYYY-MM-DD")
+			}
+			toDay = parsed
+			query.To = toRaw
+		}
+		if fromRaw != "" && toRaw != "" {
+			if fromDay.After(toDay) {
+				return home.Query{}, errHomeQuery("from must be on or before to")
+			}
+			if int(toDay.Sub(fromDay).Hours()/24)+1 > 730 {
+				return home.Query{}, errHomeQuery("date range must not exceed 730 days")
+			}
+		}
+		query.AllTime = false
 	}
 	if day := values.Get("day"); day != "" {
 		if _, err := time.ParseInLocation("2006-01-02", day, time.Local); err != nil {

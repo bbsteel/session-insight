@@ -14,7 +14,10 @@ const {
   activityMetricValue,
   formatActivityValue,
   formatDaySpan,
+  formatDayTickLabel,
   formatHomeCosts,
+  formatLocalDateISO,
+  resolveCalendarShortcut,
   safeAgentBarColor,
   summarizeActivity,
   totalHealthEvents,
@@ -102,9 +105,25 @@ assert.equal(
   6,
 )
 
-// formatDaySpan
+// formatDaySpan + formatDayTickLabel
 assert.equal(formatDaySpan([]), '')
-assert.equal(formatDaySpan([days[0]]), '12-01')
+assert.equal(formatDaySpan([days[0]]), '2026-12-01')
 assert.equal(formatDaySpan(days), '12-01 – 12-03')
+assert.equal(
+  formatDaySpan([
+    { date: '2025-12-20', messages: 0, turns: 0, tokens: 0 },
+    { date: '2026-01-05', messages: 0, turns: 0, tokens: 0 },
+  ]),
+  '2025-12-20 – 2026-01-05',
+)
+assert.equal(formatDayTickLabel('2026-12-09', false), '12-09')
+assert.equal(formatDayTickLabel('2026-12-09', true), '26-12-09')
+
+// formatLocalDateISO + resolveCalendarShortcut
+const wed = new Date(2026, 11, 9) // 2026-12-09 (Wednesday)
+assert.equal(formatLocalDateISO(wed), '2026-12-09')
+assert.deepEqual(resolveCalendarShortcut('this_week', wed), { from: '2026-12-07', to: '2026-12-09' })
+assert.deepEqual(resolveCalendarShortcut('this_month', wed), { from: '2026-12-01', to: '2026-12-09' })
+assert.deepEqual(resolveCalendarShortcut('this_year', wed), { from: '2026-01-01', to: '2026-12-09' })
 
 console.log('home-dashboard-model tests passed')

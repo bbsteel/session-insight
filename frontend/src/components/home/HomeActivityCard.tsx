@@ -4,6 +4,7 @@ import { formatNumber, useI18n } from '../../i18n'
 import {
   activityMetricValue,
   formatActivityValue,
+  formatDayTickLabel,
   summarizeActivity,
   visibleDayTickIndices,
   type ActivityMetric,
@@ -56,6 +57,27 @@ export default function HomeActivityCard({
 
   const maxDisplay = summary.maxValue > 0 ? summary.maxValue : 1
   const midDisplay = summary.maxValue > 0 ? Math.round(summary.maxValue / 2) : 0
+  const crossYear =
+    days.length > 1 && days[0].date.slice(0, 4) !== days[days.length - 1].date.slice(0, 4)
+
+  const barGapClass =
+    days.length <= 14
+      ? 'gap-1.5'
+      : days.length <= 45
+        ? 'gap-1'
+        : days.length <= 120
+          ? 'gap-[2px]'
+          : 'gap-px'
+
+  const buttonPadClass = days.length <= 45 ? 'px-0.5' : 'px-0'
+  const barWidthClass =
+    days.length <= 14
+      ? 'max-w-[36px] rounded-t-[4px]'
+      : days.length <= 45
+        ? 'max-w-[24px] rounded-t-[3px]'
+        : days.length <= 120
+          ? 'max-w-[14px] rounded-t-[2px]'
+          : 'rounded-t-[1px]'
 
   return (
     <BentoCard testId="home-activity">
@@ -114,7 +136,7 @@ export default function HomeActivityCard({
 
             {/* Interactive bar columns */}
             <div
-              className="relative flex h-[160px] items-end gap-1"
+              className={`relative flex h-[160px] items-end ${barGapClass}`}
               onMouseLeave={() => setHoveredDate(null)}
             >
               {days.map(day => {
@@ -147,14 +169,14 @@ export default function HomeActivityCard({
                     onMouseEnter={() => setHoveredDate(day.date)}
                     onFocus={() => setHoveredDate(day.date)}
                     onBlur={() => setHoveredDate(prev => (prev === day.date ? null : prev))}
-                    className={`group relative flex h-full min-w-0 flex-1 flex-col items-center justify-end rounded-t-md px-0.5 transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)] ${
+                    className={`group relative flex h-full min-w-0 flex-1 flex-col items-center justify-end rounded-t-md ${buttonPadClass} transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)] ${
                       isSelected && days.length > 1
                         ? 'bg-[var(--accent-blue)]/8'
                         : 'hover:bg-[var(--bg-inset)]/70'
                     }`}
                   >
                     <span
-                      className={`block w-full max-w-[28px] rounded-t-[4px] transition-all duration-150 ${barColorClass} ${
+                      className={`block w-full transition-all duration-150 ${barWidthClass} ${barColorClass} ${
                         isDimmed ? 'opacity-35' : 'opacity-100'
                       }`}
                       style={{ height: `${barHeightPx}px` }}
@@ -165,14 +187,21 @@ export default function HomeActivityCard({
             </div>
 
             {/* Adaptive X-axis date ticks */}
-            <div className="mt-1.5 flex items-center gap-1">
+            <div className={`mt-1.5 flex items-center ${barGapClass}`}>
               {days.map((day, idx) => {
                 const showLabel = tickIndices.has(idx) || selectedDay === day.date
                 const isSelected = selectedDay === day.date
+                const tickText = formatDayTickLabel(day.date, crossYear)
+                const alignClass =
+                  days.length > 10 && idx === 0
+                    ? 'justify-start'
+                    : days.length > 10 && idx === days.length - 1
+                      ? 'justify-end'
+                      : 'justify-center'
                 return (
                   <div
                     key={`tick-${day.date}`}
-                    className="min-w-0 flex-1 text-center font-mono text-meta tabular-nums"
+                    className={`flex min-w-0 flex-1 overflow-visible font-mono text-meta tabular-nums ${alignClass}`}
                   >
                     {showLabel ? (
                       <span
@@ -182,10 +211,10 @@ export default function HomeActivityCard({
                             : 'text-[var(--text-muted)]'
                         }`}
                       >
-                        {day.date.slice(5)}
+                        {tickText}
                       </span>
                     ) : (
-                      <span className="sr-only">{day.date.slice(5)}</span>
+                      <span className="sr-only">{tickText}</span>
                     )}
                   </div>
                 )
