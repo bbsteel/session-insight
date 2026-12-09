@@ -34,8 +34,8 @@ func TestHandleListAgentsReturnsFullCatalog(t *testing.T) {
 	if len(agents) != len(defs) {
 		t.Fatalf("agents = %d, want %d catalog entries", len(agents), len(defs))
 	}
-	if len(agents) != 11 {
-		t.Fatalf("want 11 agents, got %d", len(agents))
+	if len(agents) != 12 {
+		t.Fatalf("want 12 agents, got %d", len(agents))
 	}
 
 	byType := map[string]AgentInfo{}
@@ -100,6 +100,15 @@ func TestHandleListAgentsReturnsFullCatalog(t *testing.T) {
 	}
 	if !byType["pi"].CanDelete {
 		t.Error("pi.can_delete = false, want true")
+	}
+	if got := byType["agy"].Capabilities[capability.CapabilityResume]; got.State != capability.CapabilityExact {
+		t.Errorf("agy.resume state = %s, want exact", got.State)
+	}
+	if got := byType["agy"].Capabilities[capability.CapabilityDelete]; got.State != capability.CapabilityUnsupported {
+		t.Errorf("agy.delete state = %s, want unsupported", got.State)
+	}
+	if byType["agy"].CanDelete || byType["agy"].CanTerminate {
+		t.Errorf("agy can_delete=%v can_terminate=%v, want both false", byType["agy"].CanDelete, byType["agy"].CanTerminate)
 	}
 	// Imported copies are read-only bundle snapshots: no delete, no terminate.
 	if imp, ok := byType["imported"]; !ok {
@@ -166,8 +175,8 @@ func TestHandleListAgentsMarksDiscoveredAndCountsSessions(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&agents); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(agents) != 11 {
-		t.Fatalf("catalog length = %d, want 11", len(agents))
+	if len(agents) != 12 {
+		t.Fatalf("catalog length = %d, want 12", len(agents))
 	}
 
 	var claude *AgentInfo

@@ -7,6 +7,7 @@ export type SidebarRow =
 
 export function getAgentLabel(agent: string): string {
   if (!agent) return 'Unknown'
+  if (agent.toLowerCase() === 'agy') return 'Antigravity'
   if (agent.toLowerCase().includes('copilot')) return 'Copilot'
   if (agent.toLowerCase().includes('claude')) return 'Claude Code'
   if (agent.toLowerCase().includes('codex')) return 'Codex'

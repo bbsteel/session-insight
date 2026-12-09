@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bbsteel/session-insight/internal/model"
+	"github.com/bbsteel/session-insight/internal/reader/agy"
 	"github.com/bbsteel/session-insight/internal/reader/capability"
 	"github.com/bbsteel/session-insight/internal/reader/chrys"
 	"github.com/bbsteel/session-insight/internal/reader/claude"
@@ -63,6 +64,15 @@ func TestResolveSevenAgentsCatalogIntegration(t *testing.T) {
 			},
 		},
 		{name: "pi", static: pi.Capabilities()},
+		{
+			name:   "agy",
+			static: agy.Capabilities(),
+			unsupportedCaps: map[capability.CapabilityID]string{
+				capability.CapabilitySubtasks:  agy.Capabilities().Capabilities[capability.CapabilitySubtasks].ReasonCode,
+				capability.CapabilityDelete:    agy.Capabilities().Capabilities[capability.CapabilityDelete].ReasonCode,
+				capability.CapabilityTerminate: agy.Capabilities().Capabilities[capability.CapabilityTerminate].ReasonCode,
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -169,6 +179,42 @@ func TestResolvePiSubtasksNotApplicable(t *testing.T) {
 	st := got.Status[capability.CapabilitySubtasks]
 	if st.State != capability.CapabilityNotApplicable || st.ReasonCode != "no_native_subagents" {
 		t.Fatalf("subtasks=%+v", st)
+	}
+}
+
+func TestResolveAgyResumeRequiresExplicitResumeID(t *testing.T) {
+	static := agy.Capabilities()
+	src := &capsFakeReader{agentType: "agy", live: boolPtr(false), hasRev: true}
+
+	// Desktop/IDE sessions omit ResumeID because `agy --conversation` reads
+	// ~/.gemini/antigravity-cli only.
+	desktop := detailBase("agy", "desktop-id")
+	desktop.ResumeID = ""
+	desktop.Billing = &model.SessionBilling{Precision: model.PrecisionExact}
+	gotDesktop, err := ResolveSessionCapabilities(src, desktop, static)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := gotDesktop.Status[capability.CapabilityResume]; st.State != capability.CapabilityMissing || st.ReasonCode != capability.ReasonResumeIDMissing {
+		t.Fatalf("desktop resume=%+v want missing/resume_id_missing", st)
+	}
+	if act := gotDesktop.Actions[capability.CapabilityResume]; act.Availability != capability.ActionUnavailable {
+		t.Fatalf("desktop resume action=%+v want unavailable", act)
+	}
+
+	// CLI sessions carry ResumeID == conversation_id.
+	cli := detailBase("agy", "cli-id")
+	cli.ResumeID = "cli-id"
+	cli.Billing = &model.SessionBilling{Precision: model.PrecisionExact}
+	gotCLI, err := ResolveSessionCapabilities(src, cli, static)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := gotCLI.Status[capability.CapabilityResume]; st.State != capability.CapabilityExact {
+		t.Fatalf("cli resume=%+v want exact", st)
+	}
+	if act := gotCLI.Actions[capability.CapabilityResume]; act.Availability != capability.ActionAvailable {
+		t.Fatalf("cli resume action=%+v want available", act)
 	}
 }
 

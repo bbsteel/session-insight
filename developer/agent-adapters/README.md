@@ -116,6 +116,7 @@ Roles are cross-adapter semantic labels, **not** filenames:
 
 | Agent | `sources.go` focuses on |
 |-------|-------------------------|
+| [agy](agy.md) | `transcript_full.jsonl` (or `transcript.jsonl` / `conversations/<id>.db`) + `annotations/<id>.pbtxt` |
 | claude | `*.jsonl` + `subagents/` + `todos/` |
 | codex | single `rollout-*.jsonl` per session |
 | copilot | `workspace.yaml` + `events.jsonl` + `session.db*` |

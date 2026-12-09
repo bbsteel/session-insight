@@ -1,0 +1,2 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-10T13:00:00Z","content":"<USER_REQUEST>\nInspect logs\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-10T13:00:02Z","model":"gemini-example-pro","input_tokens":80,"cache_read_tokens":0,"output_tokens":25,"content":"Trimmed output...","truncated_fields":["content"]}

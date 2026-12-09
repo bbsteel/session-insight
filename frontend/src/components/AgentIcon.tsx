@@ -1,3 +1,5 @@
+import antigravityColorIcon from '@lobehub/icons-static-svg/icons/antigravity-color.svg'
+import antigravityIcon from '@lobehub/icons-static-svg/icons/antigravity.svg'
 import claudeColorIcon from '@lobehub/icons-static-svg/icons/claude-color.svg'
 import claudeIcon from '@lobehub/icons-static-svg/icons/claude.svg'
 import githubCopilotIcon from '@lobehub/icons-static-svg/icons/githubcopilot.svg'
@@ -33,6 +35,10 @@ interface AgentIconPair {
 /** Every known agent has an explicit light/dark treatment. */
 function resolveIcon(agentType?: string): AgentIconPair | null {
   const normalized = agentType?.toLowerCase() ?? ''
+  if (normalized === 'agy' || normalized.includes('antigravity')) return {
+    light: { src: antigravityColorIcon },
+    dark: { src: antigravityIcon, color: '#93c5fd' },
+  }
   if (normalized.includes('claude')) return {
     light: { src: claudeColorIcon },
     dark: { src: claudeIcon, color: '#e8a48c' },

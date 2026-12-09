@@ -187,7 +187,9 @@ func resolveResume(decl capability.CapabilityDeclaration, detail *model.SessionD
 
 // resumeCLIIdentity is the argument a user would pass to the Agent CLI to
 // resume this session. Prefer an explicit ResumeID; otherwise use Session.ID
-// except for Codex, where the UI id is not a valid CLI resume id.
+// except for Agents whose storage ID is not unconditionally a valid CLI resume
+// identity (Codex rollout stems; Antigravity desktop/IDE sessions that live
+// outside antigravity-cli).
 //
 // canonicalAgentType is the static declaration AgentType (preferred when
 // detail.AgentType is empty — ResolveSessionCapabilities allows that).
@@ -202,7 +204,7 @@ func ResumeCLIIdentity(detail *model.SessionDetail, canonicalAgentType string) s
 	if agentType == "" {
 		agentType = canonicalAgentType
 	}
-	if strings.EqualFold(agentType, "codex") {
+	if strings.EqualFold(agentType, "codex") || strings.EqualFold(agentType, "agy") {
 		return ""
 	}
 	return detail.ID
