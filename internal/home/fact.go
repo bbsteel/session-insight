@@ -135,10 +135,13 @@ func (fact SessionFact) Clone() SessionFact {
 	return fact
 }
 
-// Query is the home request. Day, when set, replaces the 7- or 30-day span
-// for windowed modules only.
+// Query is the home request. Day, when set, replaces the active span
+// (WindowDays, AllTime, or From..To) for windowed modules only.
 type Query struct {
 	WindowDays int
+	AllTime    bool
+	From       string
+	To         string
 	Day        string
 	Project    string
 	Agent      string

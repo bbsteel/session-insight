@@ -12,6 +12,9 @@ type Report struct {
 	GeneratedAt time.Time        `json:"generated_at"`
 	Timezone    string           `json:"timezone"`
 	WindowDays  int              `json:"window_days"`
+	AllTime     bool             `json:"all_time,omitempty"`
+	From        string           `json:"from,omitempty"`
+	To          string           `json:"to,omitempty"`
 	Day         string           `json:"day,omitempty"`
 	Project     string           `json:"project,omitempty"`
 	Agent       string           `json:"agent,omitempty"`
@@ -110,17 +113,20 @@ func Aggregate(facts []SessionFact, query Query, generatedAt time.Time) Report {
 	if loc == nil {
 		loc = time.Local
 	}
-	start, end := span(query, loc)
+	start, end, chartStart := span(facts, query, loc)
 	report := Report{
 		GeneratedAt: generatedAt,
 		Timezone:    loc.String(),
 		WindowDays:  query.WindowDays,
+		AllTime:     query.AllTime,
+		From:        query.From,
+		To:          query.To,
 		Day:         query.Day,
 		Project:     query.Project,
 		Agent:       query.Agent,
 		FocusKind:   query.FocusKind,
 		FocusValue:  query.FocusValue,
-		Days:        emptyDays(start, end, loc),
+		Days:        emptyDays(chartStart, end, loc),
 		Live:        []SessionCard{},
 		Unfinished:  []UnfinishedCard{},
 		Recent:      []SessionCard{},
@@ -214,19 +220,113 @@ func Aggregate(facts []SessionFact, query Query, generatedAt time.Time) Report {
 	return report
 }
 
-func span(query Query, loc *time.Location) (time.Time, time.Time) {
+const (
+	maxWindowDays       = 366
+	maxCustomSpanDays   = 730
+	maxAllTimeChartDays = 366
+)
+
+func span(facts []SessionFact, query Query, loc *time.Location) (start, end, chartStart time.Time) {
 	now := query.Now.In(loc)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	endDay := today.AddDate(0, 0, 1)
+
 	if query.Day != "" {
 		if day, err := time.ParseInLocation("2006-01-02", query.Day, loc); err == nil {
-			return day, day.AddDate(0, 0, 1)
+			return day, day.AddDate(0, 0, 1), day
 		}
 	}
+
+	if query.From != "" || query.To != "" {
+		var fromDay, toDay time.Time
+		var hasFrom, hasTo bool
+		if query.From != "" {
+			if parsed, err := time.ParseInLocation("2006-01-02", query.From, loc); err == nil {
+				fromDay = parsed
+				hasFrom = true
+			}
+		}
+		if query.To != "" {
+			if parsed, err := time.ParseInLocation("2006-01-02", query.To, loc); err == nil {
+				toDay = parsed
+				hasTo = true
+			}
+		}
+		if hasFrom || hasTo {
+			if !hasFrom {
+				fromDay = toDay
+			}
+			if !hasTo {
+				toDay = today
+			}
+			if fromDay.After(toDay) {
+				fromDay, toDay = toDay, fromDay
+			}
+			customEnd := toDay.AddDate(0, 0, 1)
+			minStart := customEnd.AddDate(0, 0, -maxCustomSpanDays)
+			if fromDay.Before(minStart) {
+				fromDay = minStart
+			}
+			return fromDay, customEnd, fromDay
+		}
+	}
+
+	if query.AllTime {
+		earliest := earliestFactTime(facts, query, endDay)
+		if earliest.IsZero() {
+			fallback := endDay.AddDate(0, 0, -7)
+			return fallback, endDay, fallback
+		}
+		earliestLocal := earliest.In(loc)
+		earliestDay := time.Date(earliestLocal.Year(), earliestLocal.Month(), earliestLocal.Day(), 0, 0, 0, 0, loc)
+		chartFloor := endDay.AddDate(0, 0, -maxAllTimeChartDays)
+		cs := earliestDay
+		if cs.Before(chartFloor) {
+			cs = chartFloor
+		}
+		// Keep summary/session span unbounded on the low end (earliestDay) while
+		// bounding the daily chart series to at most maxAllTimeChartDays days.
+		return earliestDay, endDay, cs
+	}
+
 	days := query.WindowDays
-	if days != 30 {
+	if days <= 0 {
 		days = 7
 	}
-	endDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
-	return endDay.AddDate(0, 0, -days), endDay
+	if days > maxWindowDays {
+		days = maxWindowDays
+	}
+	s := endDay.AddDate(0, 0, -days)
+	return s, endDay, s
+}
+
+func earliestFactTime(facts []SessionFact, query Query, end time.Time) time.Time {
+	floor := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	var earliest time.Time
+	consider := func(at time.Time) {
+		if at.IsZero() || at.Before(floor) || !at.Before(end) {
+			return
+		}
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+	}
+	for _, fact := range facts {
+		if !matchesIdentity(fact, query) {
+			continue
+		}
+		consider(fact.UpdatedAt)
+		for _, at := range fact.Turns {
+			consider(at)
+		}
+		for _, at := range fact.UserUtterances {
+			consider(at)
+		}
+		for _, at := range fact.AssistantUtterances {
+			consider(at)
+		}
+	}
+	return earliest
 }
 
 func emptyDays(start, end time.Time, loc *time.Location) []DayActivity {
