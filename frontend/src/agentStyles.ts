@@ -7,6 +7,7 @@ export interface AgentStyle {
 }
 
 const STYLES: Record<AgentKey, AgentStyle> = {
+  agy:      { accent: '#2563eb', userPrefix: '❯',  assistantPrefix: '✦' },
   claude:   { accent: '#2563eb', userPrefix: '>',  assistantPrefix: '●' },
   codex:    { accent: '#059669', userPrefix: '▸',  assistantPrefix: '◆' },
   copilot:  { accent: '#7c3aed', userPrefix: '»',  assistantPrefix: '◉' },

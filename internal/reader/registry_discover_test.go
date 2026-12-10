@@ -45,3 +45,17 @@ func TestDiscoverHonorsDSHHomeWithoutUserHome(t *testing.T) {
 	}
 	t.Fatal("dsh reader not discovered from explicit DSH_HOME")
 }
+
+func TestDiscoverHonorsAgyHomeWithoutUserHome(t *testing.T) {
+	agyHome := t.TempDir()
+	t.Setenv("AGY_DATA_DIRS", "")
+	t.Setenv("AGY_HOME", agyHome)
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	for _, source := range reader.Discover() {
+		if source.AgentType() == "agy" {
+			return
+		}
+	}
+	t.Fatal("agy reader not discovered from explicit AGY_HOME")
+}

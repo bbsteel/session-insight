@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/bbsteel/session-insight/internal/presentation"
+	"github.com/bbsteel/session-insight/internal/reader/agy"
 	"github.com/bbsteel/session-insight/internal/reader/capability"
 	"github.com/bbsteel/session-insight/internal/reader/chrys"
 	"github.com/bbsteel/session-insight/internal/reader/claude"
@@ -35,6 +36,7 @@ type RegisteredAgentDefinition struct {
 // catalog for every supported Agent. Order is stable: sorted by AgentType.
 func RegisteredAgentDefinitions() []RegisteredAgentDefinition {
 	defs := []RegisteredAgentDefinition{
+		{Capabilities: agy.Capabilities(), Presentation: agy.Presentation(), MigrationState: agy.PresentationMigrationState()},
 		{Capabilities: dsh.Capabilities(), Presentation: dsh.Presentation(), MigrationState: dsh.PresentationMigrationState()},
 		{Capabilities: claude.Capabilities(), Presentation: claude.Presentation(), MigrationState: claude.PresentationMigrationState()},
 		{Capabilities: chrys.Capabilities(), Presentation: chrys.Presentation(), MigrationState: chrys.PresentationMigrationState()},
@@ -115,6 +117,9 @@ func codexSnapshotDir(homeDir string) string {
 // always has a matching catalog entry.
 func Discover() []BaseSessionReader {
 	var readers []BaseSessionReader
+	if agyDirs, ok := agy.ResolveAppDataDirs(); ok {
+		readers = append(readers, agy.New(agyDirs...))
+	}
 	if sessionsRoot, ok := dsh.ResolveSessionsDir(); ok {
 		readers = append(readers, dsh.New(sessionsRoot))
 	}

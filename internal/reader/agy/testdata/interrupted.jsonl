@@ -1,0 +1,2 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-10T12:00:00Z","content":"<USER_REQUEST>\nRun long build\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING","created_at":"2026-01-10T12:00:01Z","model":"gemini-example-pro","tool_calls":[{"name":"run_command","args":{"CommandLine":"make build","WaitMsBeforeAsync":5000,"toolSummary":"Build project"}}]}

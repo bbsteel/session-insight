@@ -11,6 +11,7 @@ import (
 
 	"github.com/bbsteel/session-insight/internal/presentation"
 	"github.com/bbsteel/session-insight/internal/reader"
+	"github.com/bbsteel/session-insight/internal/reader/agy"
 	"github.com/bbsteel/session-insight/internal/reader/capability"
 	"github.com/bbsteel/session-insight/internal/reader/chrys"
 	"github.com/bbsteel/session-insight/internal/reader/claude"
@@ -29,13 +30,13 @@ import (
 
 // expectedAgentTypes is the closed set of supported Agents for phase 1.
 var expectedAgentTypes = []string{
-	"chrys", "claude", "codex", "copilot", "dsh", "grok", "hermes", "imported", "opencode", "pi", "worktree-review",
+	"agy", "chrys", "claude", "codex", "copilot", "dsh", "grok", "hermes", "imported", "opencode", "pi", "worktree-review",
 }
 
 func TestAgentDefinitionsCatalog(t *testing.T) {
 	defs := reader.AgentDefinitions()
-	if len(defs) != 11 {
-		t.Fatalf("catalog length = %d, want 11: %v", len(defs), agentTypes(defs))
+	if len(defs) != 12 {
+		t.Fatalf("catalog length = %d, want 12: %v", len(defs), agentTypes(defs))
 	}
 
 	got := agentTypes(defs)
@@ -94,6 +95,7 @@ func TestResumeCommandDeclarationsBuildNativeIdentity(t *testing.T) {
 		unsafe     []string
 		model      string
 	}{
+		{agent: "agy", executable: "agy", standard: []string{"--conversation", "native-id", "--model", "recorded-model"}, unsafe: []string{"--dangerously-skip-permissions", "--conversation", "native-id", "--model", "recorded-model"}, model: "recorded-model"},
 		{agent: "claude", executable: "claude", standard: []string{"--resume", "native-id", "--model", "recorded-model"}, unsafe: []string{"--dangerously-skip-permissions", "--resume", "native-id", "--model", "recorded-model"}, model: "recorded-model"},
 		{agent: "codex", executable: "codex", standard: []string{"resume", "native-id", "-m", "recorded-model"}, unsafe: []string{"--dangerously-bypass-approvals-and-sandbox", "resume", "native-id", "-m", "recorded-model"}, model: "recorded-model"},
 		{agent: "opencode", executable: "opencode", standard: []string{"-s", "native-id"}, unsafe: []string{"--auto", "-s", "native-id"}},
@@ -203,6 +205,7 @@ func TestAgentDefinitionsMatchReaderIdentity(t *testing.T) {
 	}
 
 	pairs := []pair{
+		{agy.Capabilities(), agy.New(tmp)},
 		{claude.Capabilities(), claude.New(tmp)},
 		{codex.Capabilities(), codex.New(tmp)},
 		{copilot.Capabilities(), copilot.New(tmp)},
@@ -242,6 +245,7 @@ func TestOperationDeclarationsMatchOptionalInterfaces(t *testing.T) {
 	}
 
 	readers := map[string]reader.BaseSessionReader{
+		"agy":             agy.New(tmp),
 		"claude":          claude.New(tmp),
 		"codex":           codex.New(tmp),
 		"copilot":         copilot.New(tmp),
@@ -326,8 +330,8 @@ func TestCatalogMatrixDump(t *testing.T) {
 
 func TestRegisteredAgentDefinitionsPresentationsConform(t *testing.T) {
 	defs := reader.RegisteredAgentDefinitions()
-	if len(defs) != 11 {
-		t.Fatalf("registered catalog length=%d want 11", len(defs))
+	if len(defs) != 12 {
+		t.Fatalf("registered catalog length=%d want 12", len(defs))
 	}
 	legacy := map[string]bool{"claude": true, "chrys": true, "grok": true}
 	for _, def := range defs {
