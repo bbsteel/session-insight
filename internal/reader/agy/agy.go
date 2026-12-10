@@ -221,6 +221,29 @@ func (r *Reader) ListSessionsDetailed() ([]model.Session, bool, error) {
 	return sessions, complete, nil
 }
 
+func isValidSessionID(id string) bool {
+	if id == "" || id == "." || id == ".." || strings.HasPrefix(id, ".") {
+		return false
+	}
+	if strings.ContainsAny(id, "/\\\x00") {
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
+func confinedPath(root string, elems ...string) (string, bool) {
+	cleanRoot := filepath.Clean(root)
+	parts := make([]string, 0, len(elems)+1)
+	parts = append(parts, cleanRoot)
+	parts = append(parts, elems...)
+	candidate := filepath.Clean(filepath.Join(parts...))
+	rel, err := filepath.Rel(cleanRoot, candidate)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return candidate, true
+}
+
 // scanRoot discovers per-session files physically owned by one appDataDir root.
 func scanRoot(root string) (map[string]sessionLocation, bool) {
 	found := map[string]sessionLocation{}
@@ -234,7 +257,7 @@ func scanRoot(root string) (map[string]sessionLocation, bool) {
 				continue
 			}
 			id := entry.Name()
-			if id == "" || strings.HasPrefix(id, ".") {
+			if !isValidSessionID(id) {
 				continue
 			}
 			candidateIDs[id] = true
@@ -254,7 +277,7 @@ func scanRoot(root string) (map[string]sessionLocation, bool) {
 				continue
 			}
 			id := strings.TrimSuffix(name, ".db")
-			if id == "" || strings.HasPrefix(id, ".") {
+			if !isValidSessionID(id) {
 				continue
 			}
 			candidateIDs[id] = true
@@ -273,15 +296,29 @@ func scanRoot(root string) (map[string]sessionLocation, bool) {
 }
 
 func resolveLocationInRoot(root, id string) (sessionLocation, bool) {
-	logsDir := filepath.Join(root, "brain", id, ".system_generated", "logs")
-	fullPath := filepath.Join(logsDir, "transcript_full.jsonl")
-	compactPath := filepath.Join(logsDir, "transcript.jsonl")
-	convDB := filepath.Join(root, "conversations", id+".db")
-	annPath := filepath.Join(root, "annotations", id+".pbtxt")
+	if !isValidSessionID(id) {
+		return sessionLocation{}, false
+	}
+	fullPath, ok := confinedPath(root, "brain", id, ".system_generated", "logs", "transcript_full.jsonl")
+	if !ok {
+		return sessionLocation{}, false
+	}
+	compactPath, ok := confinedPath(root, "brain", id, ".system_generated", "logs", "transcript.jsonl")
+	if !ok {
+		return sessionLocation{}, false
+	}
+	convDB, ok := confinedPath(root, "conversations", id+".db")
+	if !ok {
+		return sessionLocation{}, false
+	}
+	annPath, ok := confinedPath(root, "annotations", id+".pbtxt")
+	if !ok {
+		return sessionLocation{}, false
+	}
 
 	loc := sessionLocation{
 		id:             id,
-		root:           root,
+		root:           filepath.Clean(root),
 		conversationDB: convDB,
 		annotationPath: annPath,
 	}
@@ -320,6 +357,9 @@ func preferLocation(candidate, existing sessionLocation) bool {
 }
 
 func (r *Reader) sessionLocation(id string) (sessionLocation, *summaryRecord, error) {
+	if !isValidSessionID(id) {
+		return sessionLocation{}, nil, readerr.New(readerr.SourceMissing, "source_missing", fmt.Errorf("agy session %q not found", id))
+	}
 	r.mutex.RLock()
 	loc, ok := r.locations[id]
 	sum, hasSum := r.summaries[id]
@@ -339,10 +379,11 @@ func (r *Reader) sessionLocation(id string) (sessionLocation, *summaryRecord, er
 		return sessionLocation{}, nil, readerr.New(readerr.SourceMissing, "source_missing", fmt.Errorf("agy session %q not found", id))
 	}
 
-	// Re-resolve in the owning root in case a 0-step session later gained a
+	// Re-resolve in the owning root using the disk-enumerated loc.id (never the
+	// caller-provided id) in case a 0-step session later gained a
 	// transcript_full.jsonl, while preserving the previously discovered path
 	// when the primary file has been removed so SourceMissing reports it.
-	if refreshed, exists := resolveLocationInRoot(loc.root, id); exists {
+	if refreshed, exists := resolveLocationInRoot(loc.root, loc.id); exists {
 		loc = refreshed
 	}
 

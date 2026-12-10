@@ -174,7 +174,7 @@ func readSessionWithFingerprint(loc sessionLocation, summary *summaryRecord, fin
 		return fail(readerr.SourceUnreadable, err)
 	}
 
-	var transcript io.Reader = io.LimitReader(file, before.Size())
+	transcript := io.LimitReader(file, before.Size())
 	if fingerprint != nil {
 		sourceBytes, readErr := io.ReadAll(transcript)
 		if readErr != nil {

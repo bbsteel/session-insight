@@ -503,3 +503,20 @@ func TestExtractUserPromptResolvesAdditionalMetadataMentions(t *testing.T) {
 		}
 	})
 }
+
+func TestRejectsPathTraversalSessionIDs(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity")
+	installTranscript(t, root, basicID, "transcript_full.jsonl", readTestdata(t, "basic.jsonl"))
+	r := New(root)
+
+	for _, badID := range []string{"", ".", "..", "../outside", "../../etc/passwd", "nested/id", `nested\id`, "bad\x00id"} {
+		_, err := r.GetSession(badID)
+		if err == nil {
+			t.Fatalf("GetSession(%q) succeeded, want error", badID)
+		}
+		sre, ok := readerr.As(err)
+		if !ok || sre.Kind != readerr.SourceMissing {
+			t.Fatalf("GetSession(%q) err=%v, want SourceMissing", badID, err)
+		}
+	}
+}
