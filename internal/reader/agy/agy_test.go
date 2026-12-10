@@ -436,3 +436,70 @@ func TestResolveAppDataDirsOverrides(t *testing.T) {
 		t.Fatalf("AGY_HOME roots=%v ok=%v", roots, ok)
 	}
 }
+
+func TestExtractUserPromptResolvesAdditionalMetadataMentions(t *testing.T) {
+	t.Run("single-quote", func(t *testing.T) {
+		raw := "<USER_REQUEST>\n@[Quote] what does this stand for?\n</USER_REQUEST>\n" +
+			"<ADDITIONAL_METADATA>\nThe current local time is: 2026-01-10T10:00:00+08:00.\n\n" +
+			"The user has mentioned some items in the form @[ITEM]. Here is extra information about the items that were mentioned by the user, in the order that they appear:\n\n" +
+			"@[Quote] is a [Text Block]:\nNDCG@5\n</ADDITIONAL_METADATA>"
+		got := extractUserPrompt(raw, nil)
+		want := "“NDCG@5” what does this stand for?"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("multiple-ordered-and-adjacent-quotes", func(t *testing.T) {
+		raw := "<USER_REQUEST>\n@[Quote] first reply.@[Quote] second reply.\n</USER_REQUEST>\n" +
+			"<ADDITIONAL_METADATA>\nThe user has mentioned some items in the form @[ITEM]. Here is extra information about the items that were mentioned by the user, in the order that they appear:\n\n" +
+			"@[Quote] is a [Text Block]:\nalpha\n" +
+			"@[Quote] is a [Text Block]:\nbeta\n" +
+			"The user's current state is as follows:\nActive Document: tab\n" +
+			"</ADDITIONAL_METADATA>"
+		got := extractUserPrompt(raw, nil)
+		want := "“alpha” first reply. “beta” second reply."
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("multiline-quote-and-file-mention", func(t *testing.T) {
+		raw := "<USER_REQUEST>\nReview @[docs/spec.md]\n@[Quote] please simplify\n</USER_REQUEST>\n" +
+			"<ADDITIONAL_METADATA>\n" +
+			"@[docs/spec.md] is a [File]:\n/workspace/demo/docs/spec.md\n" +
+			"@[Quote] is a [Text Block]:\nline one\nline two\n" +
+			"</ADDITIONAL_METADATA>"
+		got := extractUserPrompt(raw, nil)
+		want := "Review /workspace/demo/docs/spec.md\n> line one\n> line two\nplease simplify"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("resolved-prompt-overrides-raw-summary-preview-for-untitled-session", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity")
+		id := "52cb042b-0000-0000-0000-000000000001"
+		line0 := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-10T10:00:00Z","content":"<USER_REQUEST>\n@[Quote] explain\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n@[Quote] is a [Text Block]:\nNDCG@5\n</ADDITIONAL_METADATA>"}` + "\n"
+		line1 := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-10T10:00:01Z","model":"gemini-example-pro","input_tokens":10,"cache_read_tokens":0,"output_tokens":5,"content":"Normalized Discounted Cumulative Gain."}` + "\n"
+		installTranscript(t, root, id, "transcript_full.jsonl", line0+line1)
+		writeSummariesDB(t, root, []summaryRecord{
+			{
+				ConversationID: id,
+				Title:          "",
+				Preview:        "@[Quote] explain",
+				AppDataDir:     "antigravity",
+			},
+		})
+		detail, err := New(root).GetSession(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.Turns[0].UserMessage != "“NDCG@5” explain" {
+			t.Fatalf("UserMessage=%q", detail.Turns[0].UserMessage)
+		}
+		if detail.Name != "“NDCG@5” explain" {
+			t.Fatalf("Name=%q want resolved quote", detail.Name)
+		}
+	})
+}

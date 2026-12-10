@@ -67,11 +67,20 @@ type summaryRecord struct {
 }
 
 var (
-	userRequestRe    = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
-	systemMessageRe  = regexp.MustCompile(`(?s)<SYSTEM_MESSAGE>\s*(.*?)\s*</SYSTEM_MESSAGE>`)
-	annotationTitleRe = regexp.MustCompile(`title:\s*"((?:\\.|[^"\\])*)"`)
-	cmdExitCodeRe    = regexp.MustCompile(`(?m)^Command exited with code (-?[0-9]+)\.$`)
+	userRequestRe        = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
+	additionalMetadataRe = regexp.MustCompile(`(?s)<ADDITIONAL_METADATA>\s*(.*?)\s*</ADDITIONAL_METADATA>`)
+	mentionHeaderRe      = regexp.MustCompile(`^@\[(.+?)\] is a \[([^\]]+)\]:\s*$`)
+	mentionTokenRe       = regexp.MustCompile(`@\[([^\[\]\r\n]+)\]`)
+	systemMessageRe      = regexp.MustCompile(`(?s)<SYSTEM_MESSAGE>\s*(.*?)\s*</SYSTEM_MESSAGE>`)
+	annotationTitleRe    = regexp.MustCompile(`title:\s*"((?:\\.|[^"\\])*)"`)
+	cmdExitCodeRe        = regexp.MustCompile(`(?m)^Command exited with code (-?[0-9]+)\.$`)
 )
+
+type mentionedItem struct {
+	item string
+	kind string
+	body string
+}
 
 func readSession(loc sessionLocation, summary *summaryRecord) (*model.SessionDetail, []model.RenderEvent, error) {
 	return readSessionWithFingerprint(loc, summary, nil)
@@ -182,12 +191,13 @@ func readSessionWithFingerprint(loc sessionLocation, summary *summaryRecord, fin
 
 	reader := bufio.NewReaderSize(transcript, 64<<10)
 	var (
-		currentTurn  = -1
-		seq          = 0
-		pendingTools []model.RenderEvent
-		modelUsage   = map[string]*model.ModelUsage{}
-		hasTruncated = false
-		sawAnyStep   = false
+		currentTurn        = -1
+		seq                = 0
+		pendingTools       []model.RenderEvent
+		modelUsage         = map[string]*model.ModelUsage{}
+		hasTruncated       = false
+		sawAnyStep         = false
+		previewFromContent = false
 	)
 
 	ensureTurn := func() int {
@@ -291,8 +301,9 @@ func readSessionWithFingerprint(loc sessionLocation, summary *summaryRecord, fin
 
 			detail.Turns[currentTurn].UserMessage = joinText(detail.Turns[currentTurn].UserMessage, promptText)
 			detail.MessageCount++
-			if detail.PreviewText == "" && promptText != "" {
+			if !previewFromContent && promptText != "" {
 				detail.PreviewText = promptText
+				previewFromContent = true
 			}
 
 		case "PLANNER_RESPONSE":
@@ -549,20 +560,193 @@ func canonicalUsage(in, out, cacheRead *int64) model.TokenUsage {
 }
 
 func extractUserPrompt(raw string, media []mediaEntry) string {
+	mentions := parseAdditionalMetadataMentions(raw)
 	if match := userRequestRe.FindStringSubmatch(raw); match != nil {
 		text := strings.TrimSpace(match[1])
 		if text != "" {
+			if len(mentions) > 0 {
+				return resolvePromptMentions(text, mentions)
+			}
 			return text
 		}
 	}
 	text := strings.TrimSpace(raw)
 	if text != "" {
+		if len(mentions) > 0 {
+			return resolvePromptMentions(text, mentions)
+		}
 		return text
 	}
 	if len(media) > 0 {
 		return fmt.Sprintf("[%d media attachment(s)]", len(media))
 	}
 	return ""
+}
+
+func parseAdditionalMetadataMentions(raw string) []mentionedItem {
+	metaMatch := additionalMetadataRe.FindStringSubmatch(raw)
+	if metaMatch == nil {
+		return nil
+	}
+	lines := strings.Split(strings.ReplaceAll(metaMatch[1], "\r\n", "\n"), "\n")
+	var (
+		out      []mentionedItem
+		current  *mentionedItem
+		bodyBuf  []string
+		flushCur = func() {
+			if current == nil {
+				return
+			}
+			current.body = strings.Trim(strings.Join(bodyBuf, "\n"), "\r\n")
+			out = append(out, *current)
+			current = nil
+			bodyBuf = nil
+		}
+	)
+	for _, line := range lines {
+		if m := mentionHeaderRe.FindStringSubmatch(line); m != nil {
+			flushCur()
+			current = &mentionedItem{item: m[1], kind: m[2]}
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		if isTrailingMetadataBoundary(line) {
+			flushCur()
+			continue
+		}
+		bodyBuf = append(bodyBuf, line)
+	}
+	flushCur()
+	return out
+}
+
+func isTrailingMetadataBoundary(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "The user's current state is as follows:") ||
+		strings.HasPrefix(trimmed, "The user has uploaded ") ||
+		strings.HasPrefix(trimmed, "The current local time is:") ||
+		strings.HasPrefix(trimmed, "You can embed this image ")
+}
+
+func resolvePromptMentions(prompt string, mentions []mentionedItem) string {
+	matches := mentionTokenRe.FindAllStringSubmatchIndex(prompt, -1)
+	used := make([]bool, len(mentions))
+
+	var b strings.Builder
+	cursor := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		item := prompt[m[2]:m[3]]
+		b.WriteString(prompt[cursor:start])
+
+		idx := -1
+		for k, cand := range mentions {
+			if !used[k] && cand.item == item {
+				idx = k
+				break
+			}
+		}
+		if idx < 0 || mentions[idx].body == "" {
+			b.WriteString(prompt[start:end])
+			cursor = end
+			continue
+		}
+		used[idx] = true
+		advance := writeResolvedMention(&b, mentions[idx], prompt, start, end)
+		cursor = end + advance
+	}
+	b.WriteString(prompt[cursor:])
+
+	for k, m := range mentions {
+		if used[k] || m.body == "" {
+			continue
+		}
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteString("\n")
+		}
+		b.WriteString(formatBlockQuote(m.body))
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func writeResolvedMention(b *strings.Builder, m mentionedItem, prompt string, start, end int) int {
+	body := m.body
+	kindLower := strings.ToLower(strings.TrimSpace(m.kind))
+	singleLine := !strings.Contains(body, "\n")
+
+	skipTrailingHorizontalSpace := func() int {
+		adv := 0
+		for end+adv < len(prompt) && (prompt[end+adv] == ' ' || prompt[end+adv] == '\t') {
+			adv++
+		}
+		return adv
+	}
+
+	switch {
+	case (kindLower == "file" || kindLower == "folder" || kindLower == "directory") && singleLine:
+		b.WriteString(body)
+		return 0
+	case kindLower == "text block" || strings.EqualFold(m.item, "quote"):
+		if singleLine {
+			if needsLeadingSpace(b.String()) {
+				b.WriteByte(' ')
+			}
+			b.WriteString("“")
+			b.WriteString(body)
+			b.WriteString("”")
+			return 0
+		}
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(formatBlockQuote(body))
+		if end < len(prompt) && prompt[end] != '\n' && prompt[end] != '\r' {
+			b.WriteByte('\n')
+			return skipTrailingHorizontalSpace()
+		}
+		return 0
+	default:
+		if singleLine {
+			if strings.EqualFold(body, m.item) {
+				b.WriteString(m.item)
+			} else {
+				b.WriteString(m.item)
+				b.WriteString(" (“")
+				b.WriteString(body)
+				b.WriteString("”)")
+			}
+			return 0
+		}
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(m.item)
+		b.WriteByte('\n')
+		b.WriteString(formatBlockQuote(body))
+		if end < len(prompt) && prompt[end] != '\n' && prompt[end] != '\r' {
+			b.WriteByte('\n')
+			return skipTrailingHorizontalSpace()
+		}
+		return 0
+	}
+}
+
+func needsLeadingSpace(prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	last := prefix[len(prefix)-1]
+	return last != ' ' && last != '\t' && last != '\n' && last != '\r'
+}
+
+func formatBlockQuote(body string) string {
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		lines[i] = "> " + line
+	}
+	return strings.Join(lines, "\n")
 }
 
 func extractSystemMessage(raw string) string {

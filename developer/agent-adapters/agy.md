@@ -57,7 +57,10 @@ and type-specific fields:
 - `USER_INPUT`: starts a turn (`TurnBoundary` + `UserPrompt`). Prompt text is
   extracted from `<USER_REQUEST>...</USER_REQUEST>` when present so metadata
   wrappers (`<ADDITIONAL_METADATA>`, `<USER_SETTINGS_CHANGE>`) do not pollute
-  sidebar previews or user-message navigation.
+  sidebar previews or user-message navigation. Referenced `@[ITEM]` mentions
+  declared in `<ADDITIONAL_METADATA>` (`@[Quote] is a [Text Block]:`,
+  `@[path] is a [File]:`, etc.) are expanded in order into the prompt text so
+  quoted blocks and file paths remain readable and searchable.
 - `PLANNER_RESPONSE`: records `model`, optional `thinking`, optional `content`,
   optional `tool_calls` (`[{name, args}]`), and token counters.
   - Observed token progression confirms `input_tokens` (uncached input) and

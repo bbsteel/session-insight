@@ -43,7 +43,7 @@ func Capabilities() capability.AgentCapabilities {
 	return capability.AgentCapabilities{
 		AgentType:       agentType,
 		DisplayName:     displayName,
-		AdapterRevision: 1,
+		AdapterRevision: 2,
 		ResumeCommand: &capability.ResumeCommandDeclaration{
 			Executable:   "agy",
 			StandardArgs: []string{"--conversation", "{id}"},
