@@ -12,6 +12,10 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_UI_FONT,
   DEFAULT_UI_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  MAX_UI_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  MIN_UI_FONT_SIZE,
   getTerminalFont,
   getTerminalFontSize,
   getUIFont,
@@ -21,6 +25,7 @@ import {
   setTerminalFontSize as setTerminalFontSizePref,
   setUIFont as setUIFontPref,
   setUIFontSize as setUIFontSizePref,
+  stepFontSize,
 } from '../fontPrefs'
 import {
   defaultBannerColor,
@@ -83,6 +88,74 @@ const GITHUB_REPO_URL = 'https://github.com/bbsteel/session-insight'
 
 const HISTORY_LIMIT_MIN = 1
 const HISTORY_LIMIT_MAX = 50
+
+interface FontSizeControlProps {
+  value: number
+  min: number
+  max: number
+  sliderLabel: string
+  decreaseLabel: string
+  increaseLabel: string
+  testIdPrefix: string
+  onChange: (next: number) => void
+}
+
+function FontSizeControl({
+  value,
+  min,
+  max,
+  sliderLabel,
+  decreaseLabel,
+  increaseLabel,
+  testIdPrefix,
+  onChange,
+}: FontSizeControlProps) {
+  const stepBtnCls =
+    'flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-default)] text-body font-medium leading-none text-[var(--text-secondary)] transition-colors duration-fast hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] disabled:cursor-not-allowed disabled:opacity-40'
+  return (
+    <div className="mt-1 flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => onChange(stepFontSize(value, -1, min, max))}
+        disabled={value <= min}
+        aria-label={decreaseLabel}
+        title={decreaseLabel}
+        data-testid={`${testIdPrefix}-decrease`}
+        className={stepBtnCls}
+      >
+        −
+      </button>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={1}
+        value={value}
+        onChange={e => onChange(Number(e.target.value))}
+        className="h-7 flex-1 accent-[var(--accent-blue)]"
+        aria-label={sliderLabel}
+        data-testid={`${testIdPrefix}-slider`}
+      />
+      <button
+        type="button"
+        onClick={() => onChange(stepFontSize(value, 1, min, max))}
+        disabled={value >= max}
+        aria-label={increaseLabel}
+        title={increaseLabel}
+        data-testid={`${testIdPrefix}-increase`}
+        className={stepBtnCls}
+      >
+        +
+      </button>
+      <span
+        className="w-10 text-right text-helper text-[var(--text-primary)] tabular-nums"
+        data-testid={`${testIdPrefix}-value`}
+      >
+        {value}px
+      </span>
+    </div>
+  )
+}
 
 export default function SettingsDialog({
   open,
@@ -585,7 +658,10 @@ export default function SettingsDialog({
             {activeTab === 'fonts' && (
               <div className="space-y-4">
                 <div className={sectionBox}>
-                  <div className="text-body font-semibold text-[var(--text-primary)] mb-3">{t('settings.uiFont')}</div>
+                  <div className="mb-3">
+                    <div className="text-body font-semibold text-[var(--text-primary)]">{t('settings.uiFont')}</div>
+                    <div className={sectionDesc}>{t('settings.uiFontDesc')}</div>
+                  </div>
                   <div className="space-y-3">
                     <FontPicker
                       label={t('settings.font')}
@@ -597,38 +673,28 @@ export default function SettingsDialog({
                     />
                     <div>
                       <div className="text-helper text-[var(--text-primary)]">{t('settings.fontSize')}</div>
-                      <div className="mt-1 flex items-center gap-2">
-                        {[
-                          { key: 'small', label: t('settings.fontSmall') },
-                          { key: 'medium', label: t('settings.fontMedium') },
-                          { key: 'large', label: t('settings.fontLarge') },
-                        ].map(({ key, label }) => {
-                          const selected = uiFontSize === key
-                          return (
-                            <button
-                              key={key}
-                              onClick={() => {
-                                setUiFontSize(key)
-                                setUIFontSizePref(key)
-                              }}
-                              aria-pressed={selected}
-                              className={`h-7 px-3 rounded-md border text-helper transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
-                                selected
-                                  ? 'bg-[color-mix(in_srgb,var(--accent-blue)_10%,transparent)] border-[var(--accent-blue)] text-[var(--accent-blue)]'
-                                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                              }`}
-                            >
-                              {label}
-                            </button>
-                          )
-                        })}
-                      </div>
+                      <FontSizeControl
+                        value={uiFontSize}
+                        min={MIN_UI_FONT_SIZE}
+                        max={MAX_UI_FONT_SIZE}
+                        sliderLabel={t('settings.uiFontSize')}
+                        decreaseLabel={t('settings.decreaseUiFontSize')}
+                        increaseLabel={t('settings.increaseUiFontSize')}
+                        testIdPrefix="ui-font-size"
+                        onChange={next => {
+                          setUiFontSize(next)
+                          setUIFontSizePref(next)
+                        }}
+                      />
                     </div>
                   </div>
                 </div>
 
                 <div className={sectionBox}>
-                  <div className="text-body font-semibold text-[var(--text-primary)] mb-3">{t('settings.terminalFont')}</div>
+                  <div className="mb-3">
+                    <div className="text-body font-semibold text-[var(--text-primary)]">{t('settings.terminalFont')}</div>
+                    <div className={sectionDesc}>{t('settings.terminalFontDesc')}</div>
+                  </div>
                   <div className="space-y-3">
                     <FontPicker
                       label={t('settings.font')}
@@ -641,25 +707,19 @@ export default function SettingsDialog({
                     />
                     <div>
                       <div className="text-helper text-[var(--text-primary)]">{t('settings.fontSize')}</div>
-                      <div className="mt-1 flex items-center gap-3">
-                        <input
-                          type="range"
-                          min={10}
-                          max={20}
-                          step={1}
-                          value={terminalFontSize}
-                          onChange={e => {
-                            const size = Number(e.target.value)
-                            setTerminalFontSize(size)
-                            setTerminalFontSizePref(size)
-                          }}
-                          className="h-7 flex-1 accent-[var(--accent-blue)]"
-                          aria-label={t('settings.terminalFontSize')}
-                        />
-                        <span className="w-10 text-right text-helper text-[var(--text-primary)] tabular-nums">
-                          {terminalFontSize}px
-                        </span>
-                      </div>
+                      <FontSizeControl
+                        value={terminalFontSize}
+                        min={MIN_TERMINAL_FONT_SIZE}
+                        max={MAX_TERMINAL_FONT_SIZE}
+                        sliderLabel={t('settings.terminalFontSize')}
+                        decreaseLabel={t('settings.decreaseTerminalFontSize')}
+                        increaseLabel={t('settings.increaseTerminalFontSize')}
+                        testIdPrefix="terminal-font-size"
+                        onChange={next => {
+                          setTerminalFontSize(next)
+                          setTerminalFontSizePref(next)
+                        }}
+                      />
                     </div>
                   </div>
                 </div>

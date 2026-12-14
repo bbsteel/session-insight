@@ -14,7 +14,7 @@ export default function SyntaxCodeBlock({ code, language }: Props) {
       style={isDark ? oneDark : oneLight}
       language={language}
       PreTag="div"
-      customStyle={{ borderRadius: '4px', fontSize: '13px', margin: '8px 0' }}
+      customStyle={{ borderRadius: '4px', fontSize: 'var(--terminal-font-size)', margin: '8px 0' }}
     >
       {code}
     </SyntaxHighlighter>

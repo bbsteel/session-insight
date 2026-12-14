@@ -273,7 +273,7 @@ export default function GitEvidencePanel({ session, onClose, onSelectSession }: 
             <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-primary)] p-4">
               {patch.text === undefined && !patch.error && <div className="py-12 text-center text-helper text-[var(--text-muted)]">{t('common.loading')}</div>}
               {patch.error && <div className="text-helper text-[var(--error)]">{t(`error.${patch.error}`)}</div>}
-              {patch.text !== undefined && <pre className="min-w-max whitespace-pre font-mono text-[12px] leading-5 text-[var(--text-primary)]">{patch.text}</pre>}
+              {patch.text !== undefined && <pre className="min-w-max whitespace-pre font-mono leading-5 text-[var(--text-primary)]" style={{ fontSize: 'var(--terminal-font-size)' }}>{patch.text}</pre>}
             </div>
           </section>
         </div>

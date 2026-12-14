@@ -867,7 +867,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
         'position:fixed', 'padding:4px 10px',
         'background:rgba(30,30,46,0.96)', 'color:#cdd6f4',
         'border:1px solid rgba(124,58,237,0.55)', 'border-radius:4px',
-        'font-size:12px', 'font-family:system-ui,-apple-system,sans-serif',
+        'font-size:var(--text-nav-size)', 'font-family:system-ui,-apple-system,sans-serif',
         'pointer-events:none', 'z-index:9999', 'display:none',
         // pre-wrap keeps intentional newlines (action + full URL) and allows
         // long http(s) destinations to wrap instead of overflowing the viewport.
@@ -2867,7 +2867,7 @@ const snapshotTerminal = () => {
             alignItems: 'center',
             gap: 8,
             padding: '5px 10px',
-            fontSize: 12,
+            fontSize: 'var(--text-nav-size)',
             lineHeight: 1.4,
             fontFamily: 'system-ui, -apple-system, sans-serif',
             color: isDark ? '#fde68a' : '#854d0e',
