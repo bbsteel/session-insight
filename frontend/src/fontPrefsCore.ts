@@ -1,0 +1,74 @@
+// Pure font-size preference helpers (kept React/DOM-free for Node unit tests).
+
+export const DEFAULT_UI_FONT = 'Inter'
+export const DEFAULT_TERMINAL_FONT = 'JetBrains Mono'
+
+export const MIN_UI_FONT_SIZE = 10
+export const MAX_UI_FONT_SIZE = 20
+export const DEFAULT_UI_FONT_SIZE = 13
+
+export const MIN_TERMINAL_FONT_SIZE = 10
+export const MAX_TERMINAL_FONT_SIZE = 20
+export const DEFAULT_TERMINAL_FONT_SIZE = 13
+
+export const UI_FONT_KEY = 'si-ui-font'
+export const TERMINAL_FONT_KEY = 'si-terminal-font'
+export const UI_FONT_SIZE_KEY = 'si-ui-font-size'
+export const TERMINAL_FONT_SIZE_KEY = 'si-terminal-font-size'
+
+const FONT_STORAGE_KEYS = new Set([
+  UI_FONT_KEY,
+  TERMINAL_FONT_KEY,
+  UI_FONT_SIZE_KEY,
+  TERMINAL_FONT_SIZE_KEY,
+])
+
+const LEGACY_UI_FONT_SIZE_MAP: Record<string, number> = {
+  small: 12,
+  medium: 13,
+  large: 14,
+}
+
+export function clampFontSize(size: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(size)) return fallback
+  return Math.min(max, Math.max(min, Math.round(size)))
+}
+
+export function clampUIFontSize(size: number): number {
+  return clampFontSize(size, MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE, DEFAULT_UI_FONT_SIZE)
+}
+
+export function clampTerminalFontSize(size: number): number {
+  return clampFontSize(size, MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE, DEFAULT_TERMINAL_FONT_SIZE)
+}
+
+export function parseUIFontSize(raw: string | null | undefined): number {
+  if (raw == null) return DEFAULT_UI_FONT_SIZE
+  const trimmed = raw.trim()
+  if (!trimmed) return DEFAULT_UI_FONT_SIZE
+  if (trimmed in LEGACY_UI_FONT_SIZE_MAP) {
+    return LEGACY_UI_FONT_SIZE_MAP[trimmed]
+  }
+  return clampUIFontSize(Number(trimmed))
+}
+
+export function parseTerminalFontSize(raw: string | null | undefined): number {
+  if (raw == null) return DEFAULT_TERMINAL_FONT_SIZE
+  const trimmed = raw.trim()
+  if (!trimmed) return DEFAULT_TERMINAL_FONT_SIZE
+  return clampTerminalFontSize(Number(trimmed))
+}
+
+export function stepFontSize(current: number, delta: number, min: number, max: number): number {
+  return clampFontSize(current + delta, min, max, min)
+}
+
+export function uiFontSizeToScale(size: number): string {
+  const clamped = clampUIFontSize(size)
+  if (clamped === DEFAULT_UI_FONT_SIZE) return '1'
+  return String(Number((clamped / DEFAULT_UI_FONT_SIZE).toFixed(4)))
+}
+
+export function isFontStorageKey(key: string | null): boolean {
+  return key === null || FONT_STORAGE_KEYS.has(key)
+}

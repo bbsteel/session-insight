@@ -163,7 +163,7 @@ interface ViewProps { diff: DiffOp[]; pal: Palette; lang: string | null; tokens:
 function InlineDiff({ diff, pal, lang, tokens }: ViewProps) {
   const lines = numberOps(diff)
   return (
-    <table className="w-full border-collapse" style={{ fontFamily: '"JetBrains Mono", "Consolas", "Menlo", monospace', fontSize: 12 }}>
+    <table className="w-full border-collapse" style={{ fontFamily: 'var(--font-mono-first), "JetBrains Mono", "Consolas", "Menlo", "SF Mono", "Fira Code", monospace', fontSize: 'var(--terminal-font-size)' }}>
       <tbody>
         {lines.map((row, i) => {
           const bg = row.kind === 'remove' ? pal.removeBg : row.kind === 'add' ? pal.addBg : 'transparent'
@@ -294,7 +294,7 @@ function SplitDiff({ diff, pal, lang, tokens, softWrap, resetKey }: ViewProps & 
   }, [resetKey, softWrap])
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, background: pal.surface, fontFamily: '"JetBrains Mono", "Consolas", "Menlo", monospace', fontSize: 12 }}>
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, background: pal.surface, fontFamily: 'var(--font-mono-first), "JetBrains Mono", "Consolas", "Menlo", "SF Mono", "Fira Code", monospace', fontSize: 'var(--terminal-font-size)' }}>
       <div ref={verticalRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
         {rows.map((row, i) => {
           return (
@@ -391,12 +391,12 @@ export default function DiffModal({ sessionId, onClose, initialIdx = 0, onLocate
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 14px', height: 44, flexShrink: 0, borderBottom: `1px solid ${pal.border}`, background: pal.header }}>
           {/* file path */}
           <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
-            <span style={{ color: pal.accent, fontSize: 13 }}>✎</span>
-            <span style={{ color: pal.text, fontSize: 13, fontFamily: '"JetBrains Mono", "Consolas", "Menlo", monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ color: pal.accent, fontSize: 'var(--text-body-size)' }}>✎</span>
+            <span style={{ color: pal.text, fontSize: 'var(--text-body-size)', fontFamily: 'var(--font-mono-first), "JetBrains Mono", "Consolas", "Menlo", "SF Mono", "Fira Code", monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {edit?.file_path ?? '—'}
             </span>
             {edit && (
-              <span style={{ fontSize: 11, color: pal.muted, whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: 'var(--text-helper-size)', color: pal.muted, whiteSpace: 'nowrap' }}>
                 <span style={{ color: pal.removeSig }}>-{removeCount}</span>
                 {' '}
                 <span style={{ color: pal.addSig }}>+{addCount}</span>
@@ -415,7 +415,7 @@ export default function DiffModal({ sessionId, onClose, initialIdx = 0, onLocate
               whiteSpace: 'nowrap',
               textAlign: 'right',
               color: pal.muted,
-              fontSize: 12,
+              fontSize: 'var(--text-nav-size)',
             }}
           >
             {shortcutHint}
@@ -491,7 +491,7 @@ export default function DiffModal({ sessionId, onClose, initialIdx = 0, onLocate
 
         {/* turn badge */}
         {edit && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 14px', background: pal.header, borderBottom: `1px solid ${pal.borderMuted}`, fontSize: 11, color: pal.muted, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 14px', background: pal.header, borderBottom: `1px solid ${pal.borderMuted}`, fontSize: 'var(--text-helper-size)', color: pal.muted, flexShrink: 0 }}>
             <span>Turn {edit.turn_index}{edit.replace_all ? ' · replace_all' : ''}</span>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {shortcutHint}
@@ -502,13 +502,13 @@ export default function DiffModal({ sessionId, onClose, initialIdx = 0, onLocate
         {/* body */}
         <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflow: viewMode === 'split' ? 'hidden' : 'auto', background: pal.surface }}>
           {loading && (
-            <div style={{ padding: 32, textAlign: 'center', color: pal.muted, fontSize: 13 }}>{t('common.loading')}</div>
+            <div style={{ padding: 32, textAlign: 'center', color: pal.muted, fontSize: 'var(--text-body-size)' }}>{t('common.loading')}</div>
           )}
           {error && (
-            <div style={{ padding: 32, textAlign: 'center', color: pal.removeSig, fontSize: 13 }}>{error}</div>
+            <div style={{ padding: 32, textAlign: 'center', color: pal.removeSig, fontSize: 'var(--text-body-size)' }}>{error}</div>
           )}
           {!loading && !error && edits.length === 0 && (
-            <div style={{ padding: 32, textAlign: 'center', color: pal.muted, fontSize: 13 }}>{t('diff.empty')}</div>
+            <div style={{ padding: 32, textAlign: 'center', color: pal.muted, fontSize: 'var(--text-body-size)' }}>{t('diff.empty')}</div>
           )}
           {!loading && edit && (
             viewMode === 'inline'

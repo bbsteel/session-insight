@@ -1,30 +1,54 @@
 import { useEffect, useState } from 'react'
+import {
+  DEFAULT_TERMINAL_FONT,
+  DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_UI_FONT,
+  DEFAULT_UI_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  MAX_UI_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  MIN_UI_FONT_SIZE,
+  TERMINAL_FONT_KEY,
+  TERMINAL_FONT_SIZE_KEY,
+  UI_FONT_KEY,
+  UI_FONT_SIZE_KEY,
+  clampTerminalFontSize,
+  clampUIFontSize,
+  isFontStorageKey,
+  parseTerminalFontSize,
+  parseUIFontSize,
+  stepFontSize,
+  uiFontSizeToScale,
+} from './fontPrefsCore'
+
+export {
+  DEFAULT_TERMINAL_FONT,
+  DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_UI_FONT,
+  DEFAULT_UI_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  MAX_UI_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  MIN_UI_FONT_SIZE,
+  clampTerminalFontSize,
+  clampUIFontSize,
+  parseTerminalFontSize,
+  parseUIFontSize,
+  stepFontSize,
+  uiFontSizeToScale,
+}
 
 // Local font preference storage and runtime application.
 // UI font and terminal font are independent: the UI font may be any installed
 // font, while the terminal font must be monospaced (enforced by the picker).
 //
-// UI font size uses three presets (small/medium/large) that scale the whole UI
-// text hierarchy via a single CSS variable. Terminal font size is a per-pixel
-// value between 10 and 20.
+// Both UI body font size and terminal font size are per-pixel values between
+// 10 and 20 (default 13px). UI font size scales the whole UI text hierarchy
+// proportionally via --ui-font-scale, while terminal font size applies to
+// session replay (xterm) and code/diff views via --terminal-font-size.
 
-export const DEFAULT_UI_FONT = 'Inter'
-export const DEFAULT_TERMINAL_FONT = 'JetBrains Mono'
-export const DEFAULT_UI_FONT_SIZE = 'medium'
-export const DEFAULT_TERMINAL_FONT_SIZE = 13
-
-const UI_FONT_KEY = 'si-ui-font'
-const TERMINAL_FONT_KEY = 'si-terminal-font'
-const UI_FONT_SIZE_KEY = 'si-ui-font-size'
-const TERMINAL_FONT_SIZE_KEY = 'si-terminal-font-size'
 const FONT_CHANGE_EVENT = 'si-fonts-changed'
-
-export const UI_FONT_SIZE_PRESETS: Record<string, string> = {
-  // Body sizes: 12px / 13px / 14px. Other text-* classes scale proportionally.
-  small: '0.923',
-  medium: '1',
-  large: '1.077',
-}
+let storageSyncInstalled = false
 
 export function getUIFont(): string {
   try {
@@ -42,9 +66,9 @@ export function getTerminalFont(): string {
   }
 }
 
-export function getUIFontSize(): string {
+export function getUIFontSize(): number {
   try {
-    return localStorage.getItem(UI_FONT_SIZE_KEY) || DEFAULT_UI_FONT_SIZE
+    return parseUIFontSize(localStorage.getItem(UI_FONT_SIZE_KEY))
   } catch {
     return DEFAULT_UI_FONT_SIZE
   }
@@ -52,12 +76,7 @@ export function getUIFontSize(): string {
 
 export function getTerminalFontSize(): number {
   try {
-    const raw = localStorage.getItem(TERMINAL_FONT_SIZE_KEY)
-    if (raw) {
-      const n = Number(raw)
-      if (!Number.isNaN(n)) return n
-    }
-    return DEFAULT_TERMINAL_FONT_SIZE
+    return parseTerminalFontSize(localStorage.getItem(TERMINAL_FONT_SIZE_KEY))
   } catch {
     return DEFAULT_TERMINAL_FONT_SIZE
   }
@@ -84,13 +103,29 @@ export function applyTerminalFont(font: string) {
   setCssVariable('--font-mono-first', quoteFontName(font))
 }
 
-export function applyUIFontSize(size: string) {
-  const scale = UI_FONT_SIZE_PRESETS[size] ?? UI_FONT_SIZE_PRESETS[DEFAULT_UI_FONT_SIZE]
-  setCssVariable('--ui-font-scale', scale)
+export function applyUIFontSize(size: number) {
+  setCssVariable('--ui-font-scale', uiFontSizeToScale(size))
 }
 
 export function applyTerminalFontSize(size: number) {
-  setCssVariable('--terminal-font-size', `${size}px`)
+  setCssVariable('--terminal-font-size', `${clampTerminalFontSize(size)}px`)
+}
+
+function applyAllFontsFromStorage() {
+  applyUIFont(getUIFont())
+  applyTerminalFont(getTerminalFont())
+  applyUIFontSize(getUIFontSize())
+  applyTerminalFontSize(getTerminalFontSize())
+}
+
+function ensureStorageSync() {
+  if (storageSyncInstalled || typeof window === 'undefined') return
+  storageSyncInstalled = true
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (!isFontStorageKey(event.key)) return
+    applyAllFontsFromStorage()
+    window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
+  })
 }
 
 export function setUIFont(font: string) {
@@ -113,34 +148,35 @@ export function setTerminalFont(font: string) {
   window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
 }
 
-export function setUIFontSize(size: string) {
+export function setUIFontSize(size: number) {
+  const clamped = clampUIFontSize(size)
   try {
-    localStorage.setItem(UI_FONT_SIZE_KEY, size)
+    localStorage.setItem(UI_FONT_SIZE_KEY, String(clamped))
   } catch {
     // Storage is optional.
   }
-  applyUIFontSize(size)
+  applyUIFontSize(clamped)
   window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
 }
 
 export function setTerminalFontSize(size: number) {
+  const clamped = clampTerminalFontSize(size)
   try {
-    localStorage.setItem(TERMINAL_FONT_SIZE_KEY, String(size))
+    localStorage.setItem(TERMINAL_FONT_SIZE_KEY, String(clamped))
   } catch {
     // Storage is optional.
   }
-  applyTerminalFontSize(size)
+  applyTerminalFontSize(clamped)
   window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
 }
 
 export function initFonts(): void {
-  applyUIFont(getUIFont())
-  applyTerminalFont(getTerminalFont())
-  applyUIFontSize(getUIFontSize())
-  applyTerminalFontSize(getTerminalFontSize())
+  applyAllFontsFromStorage()
+  ensureStorageSync()
 }
 
 export function onFontChange(handler: () => void): () => void {
+  ensureStorageSync()
   window.addEventListener(FONT_CHANGE_EVENT, handler)
   return () => window.removeEventListener(FONT_CHANGE_EVENT, handler)
 }
@@ -161,7 +197,7 @@ export function useTerminalFontSize(): number {
   return size
 }
 
-export function useUIFontSize(): string {
+export function useUIFontSize(): number {
   const [size, setSize] = useState(getUIFontSize)
   useEffect(() => {
     return onFontChange(() => setSize(getUIFontSize()))

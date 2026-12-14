@@ -53,7 +53,7 @@ export default function OutputModal({ sessionId, outputIndex, onClose }: Props) 
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-default)]">
-          <div className="text-sm font-medium text-[var(--text-primary)]">
+          <div className="text-body font-medium text-[var(--text-primary)]">
             {output ? t('output.toolTitle', { tool: output.tool_name || t('output.toolFallback') }) : t('output.title')}
             {output && (
               <span className="ml-2 text-meta text-[var(--text-secondary)]">
@@ -64,19 +64,25 @@ export default function OutputModal({ sessionId, outputIndex, onClose }: Props) 
           <button onClick={onClose} className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-lg leading-none px-1">✕</button>
         </div>
         <div className="flex-1 overflow-auto p-3">
-          {error && <div className="text-sm text-[var(--error)]">{t('output.loadFailed', { error })}</div>}
-          {!error && !outputs && <div className="text-sm text-[var(--text-secondary)]">{t('common.loading')}</div>}
-          {!error && outputs && !output && <div className="text-sm text-[var(--text-secondary)]">{t('output.notFound')}</div>}
+          {error && <div className="text-body text-[var(--error)]">{t('output.loadFailed', { error })}</div>}
+          {!error && !outputs && <div className="text-body text-[var(--text-secondary)]">{t('common.loading')}</div>}
+          {!error && outputs && !output && <div className="text-body text-[var(--text-secondary)]">{t('output.notFound')}</div>}
           {output && (prettyJson !== null ? (
             <Suspense fallback={
-              <pre className="text-xs leading-5 font-mono whitespace-pre-wrap break-all text-[var(--text-primary)] bg-[var(--bg-inset)] rounded-md p-3">
+              <pre
+                className="leading-5 font-mono whitespace-pre-wrap break-all text-[var(--text-primary)] bg-[var(--bg-inset)] rounded-md p-3"
+                style={{ fontSize: 'var(--terminal-font-size)' }}
+              >
                 {prettyJson}
               </pre>
             }>
               <SyntaxCodeBlock code={prettyJson} language="json" />
             </Suspense>
           ) : (
-            <pre className="text-xs leading-5 font-mono whitespace-pre-wrap break-all text-[var(--text-primary)] bg-[var(--bg-inset)] rounded-md p-3">
+            <pre
+              className="leading-5 font-mono whitespace-pre-wrap break-all text-[var(--text-primary)] bg-[var(--bg-inset)] rounded-md p-3"
+              style={{ fontSize: 'var(--terminal-font-size)' }}
+            >
               {output.content}
             </pre>
           ))}

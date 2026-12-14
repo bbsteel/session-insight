@@ -196,11 +196,11 @@ const readerTheme = EditorView.theme({
     height: '100%',
     backgroundColor: 'var(--bg-primary)',
     color: 'var(--text-primary)',
-    fontSize: '13px',
+    fontSize: 'var(--terminal-font-size)',
   },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
-    fontFamily: "'JetBrains Mono', 'Consolas', 'Menlo', 'SF Mono', 'Fira Code', monospace",
+    fontFamily: "var(--font-mono-first), 'JetBrains Mono', 'Consolas', 'Menlo', 'SF Mono', 'Fira Code', monospace",
     lineHeight: '1.55',
     overflow: 'auto',
   },
@@ -272,7 +272,7 @@ const readerTheme = EditorView.theme({
   '.cm-search .cm-search-count': {
     minWidth: '52px',
     color: 'var(--text-muted)',
-    fontSize: '11px',
+    fontSize: 'var(--text-helper-size)',
     textAlign: 'right',
     fontVariantNumeric: 'tabular-nums',
   },
