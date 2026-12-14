@@ -72,3 +72,99 @@ export function uiFontSizeToScale(size: number): string {
 export function isFontStorageKey(key: string | null): boolean {
   return key === null || FONT_STORAGE_KEYS.has(key)
 }
+
+export interface FontStorageLike {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
+
+export interface FontPrefStore {
+  getUIFont(): string
+  getTerminalFont(): string
+  getUIFontSize(): number
+  getTerminalFontSize(): number
+  setUIFont(font: string): string
+  setTerminalFont(font: string): string
+  setUIFontSize(size: number): number
+  setTerminalFontSize(size: number): number
+  handleStorageKey(key: string | null): boolean
+}
+
+/**
+ * Storage-backed font preference store with in-memory fallback overrides.
+ * When persistence fails (e.g. quota exceeded or private browsing), the
+ * attempted value stays effective in memory so React state, xterm, and CSS
+ * variables remain consistent. Successful writes clear the override so
+ * localStorage stays authoritative across tabs; incoming storage events clear
+ * the affected override(s) so updates from other tabs take effect immediately.
+ */
+export function createFontPrefStore(getStorage: () => FontStorageLike | undefined): FontPrefStore {
+  const memoryOverrides = new Map<string, string>()
+
+  const readRaw = (key: string): string | null => {
+    if (memoryOverrides.has(key)) {
+      return memoryOverrides.get(key) ?? null
+    }
+    try {
+      return getStorage()?.getItem(key) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  const writeRaw = (key: string, value: string): void => {
+    try {
+      const storage = getStorage()
+      if (!storage) {
+        memoryOverrides.set(key, value)
+        return
+      }
+      storage.setItem(key, value)
+      memoryOverrides.delete(key)
+    } catch {
+      memoryOverrides.set(key, value)
+    }
+  }
+
+  return {
+    getUIFont(): string {
+      return readRaw(UI_FONT_KEY) || DEFAULT_UI_FONT
+    },
+    getTerminalFont(): string {
+      return readRaw(TERMINAL_FONT_KEY) || DEFAULT_TERMINAL_FONT
+    },
+    getUIFontSize(): number {
+      return parseUIFontSize(readRaw(UI_FONT_SIZE_KEY))
+    },
+    getTerminalFontSize(): number {
+      return parseTerminalFontSize(readRaw(TERMINAL_FONT_SIZE_KEY))
+    },
+    setUIFont(font: string): string {
+      writeRaw(UI_FONT_KEY, font)
+      return font || DEFAULT_UI_FONT
+    },
+    setTerminalFont(font: string): string {
+      writeRaw(TERMINAL_FONT_KEY, font)
+      return font || DEFAULT_TERMINAL_FONT
+    },
+    setUIFontSize(size: number): number {
+      const clamped = clampUIFontSize(size)
+      writeRaw(UI_FONT_SIZE_KEY, String(clamped))
+      return clamped
+    },
+    setTerminalFontSize(size: number): number {
+      const clamped = clampTerminalFontSize(size)
+      writeRaw(TERMINAL_FONT_SIZE_KEY, String(clamped))
+      return clamped
+    },
+    handleStorageKey(key: string | null): boolean {
+      if (!isFontStorageKey(key)) return false
+      if (key === null) {
+        memoryOverrides.clear()
+      } else {
+        memoryOverrides.delete(key)
+      }
+      return true
+    },
+  }
+}

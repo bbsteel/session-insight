@@ -8,13 +8,9 @@ import {
   MAX_UI_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
   MIN_UI_FONT_SIZE,
-  TERMINAL_FONT_KEY,
-  TERMINAL_FONT_SIZE_KEY,
-  UI_FONT_KEY,
-  UI_FONT_SIZE_KEY,
   clampTerminalFontSize,
   clampUIFontSize,
-  isFontStorageKey,
+  createFontPrefStore,
   parseTerminalFontSize,
   parseUIFontSize,
   stepFontSize,
@@ -50,36 +46,22 @@ export {
 const FONT_CHANGE_EVENT = 'si-fonts-changed'
 let storageSyncInstalled = false
 
+const prefStore = createFontPrefStore(() => (typeof localStorage === 'undefined' ? undefined : localStorage))
+
 export function getUIFont(): string {
-  try {
-    return localStorage.getItem(UI_FONT_KEY) || DEFAULT_UI_FONT
-  } catch {
-    return DEFAULT_UI_FONT
-  }
+  return prefStore.getUIFont()
 }
 
 export function getTerminalFont(): string {
-  try {
-    return localStorage.getItem(TERMINAL_FONT_KEY) || DEFAULT_TERMINAL_FONT
-  } catch {
-    return DEFAULT_TERMINAL_FONT
-  }
+  return prefStore.getTerminalFont()
 }
 
 export function getUIFontSize(): number {
-  try {
-    return parseUIFontSize(localStorage.getItem(UI_FONT_SIZE_KEY))
-  } catch {
-    return DEFAULT_UI_FONT_SIZE
-  }
+  return prefStore.getUIFontSize()
 }
 
 export function getTerminalFontSize(): number {
-  try {
-    return parseTerminalFontSize(localStorage.getItem(TERMINAL_FONT_SIZE_KEY))
-  } catch {
-    return DEFAULT_TERMINAL_FONT_SIZE
-  }
+  return prefStore.getTerminalFontSize()
 }
 
 function setCssVariable(name: string, value: string) {
@@ -122,51 +104,33 @@ function ensureStorageSync() {
   if (storageSyncInstalled || typeof window === 'undefined') return
   storageSyncInstalled = true
   window.addEventListener('storage', (event: StorageEvent) => {
-    if (!isFontStorageKey(event.key)) return
+    if (!prefStore.handleStorageKey(event.key)) return
     applyAllFontsFromStorage()
     window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
   })
 }
 
 export function setUIFont(font: string) {
-  try {
-    localStorage.setItem(UI_FONT_KEY, font)
-  } catch {
-    // Storage is optional.
-  }
-  applyUIFont(font)
+  const effective = prefStore.setUIFont(font)
+  applyUIFont(effective)
   window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
 }
 
 export function setTerminalFont(font: string) {
-  try {
-    localStorage.setItem(TERMINAL_FONT_KEY, font)
-  } catch {
-    // Storage is optional.
-  }
-  applyTerminalFont(font)
+  const effective = prefStore.setTerminalFont(font)
+  applyTerminalFont(effective)
   window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
 }
 
 export function setUIFontSize(size: number) {
-  const clamped = clampUIFontSize(size)
-  try {
-    localStorage.setItem(UI_FONT_SIZE_KEY, String(clamped))
-  } catch {
-    // Storage is optional.
-  }
-  applyUIFontSize(clamped)
+  const effective = prefStore.setUIFontSize(size)
+  applyUIFontSize(effective)
   window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
 }
 
 export function setTerminalFontSize(size: number) {
-  const clamped = clampTerminalFontSize(size)
-  try {
-    localStorage.setItem(TERMINAL_FONT_SIZE_KEY, String(clamped))
-  } catch {
-    // Storage is optional.
-  }
-  applyTerminalFontSize(clamped)
+  const effective = prefStore.setTerminalFontSize(size)
+  applyTerminalFontSize(effective)
   window.dispatchEvent(new Event(FONT_CHANGE_EVENT))
 }
 
