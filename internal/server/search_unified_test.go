@@ -198,6 +198,55 @@ func TestHandleUnifiedSearchIncludesSessionHits(t *testing.T) {
 	}
 }
 
+func TestHandleUnifiedSearchReportsChangeReferenceForUncachedChange(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open db: %v", err)
+	}
+	defer database.Close()
+	srv := New(database, nil)
+
+	req := httptest.NewRequest("GET", "/api/search/unified?q=https%3A%2F%2Fgithub.com%2Facme%2Fwidgets%2Fpull%2F4242", nil)
+	w := httptest.NewRecorder()
+	srv.Mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	var response unifiedSearchResponse
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if response.ChangeReference != "https://github.com/acme/widgets/pull/4242" {
+		t.Fatalf("change reference = %q, want the query text", response.ChangeReference)
+	}
+	if len(response.Changes) != 0 {
+		t.Fatalf("changes = %+v, want none for an empty cache", response.Changes)
+	}
+
+	textReq := httptest.NewRequest("GET", "/api/search/unified?q=performance", nil)
+	textResponse := httptest.NewRecorder()
+	srv.Mux.ServeHTTP(textResponse, textReq)
+	var plain unifiedSearchResponse
+	if err := json.NewDecoder(textResponse.Body).Decode(&plain); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if plain.ChangeReference != "" {
+		t.Fatalf("free-text query reported change reference %q", plain.ChangeReference)
+	}
+
+	// Number-only references are cache-only: the lookup dialog resolves URLs.
+	numberReq := httptest.NewRequest("GET", "/api/search/unified?q=acme%2Fwidgets%234242", nil)
+	numberResponse := httptest.NewRecorder()
+	srv.Mux.ServeHTTP(numberResponse, numberReq)
+	var numbered unifiedSearchResponse
+	if err := json.NewDecoder(numberResponse.Body).Decode(&numbered); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if numbered.ChangeReference != "" {
+		t.Fatalf("number reference offered a resolve action: %q", numbered.ChangeReference)
+	}
+}
+
 func TestHandleUnifiedSearchFileScopeSkipsSessionSearch(t *testing.T) {
 	database, err := db.Open(t.TempDir())
 	if err != nil {

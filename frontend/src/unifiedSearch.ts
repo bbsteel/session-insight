@@ -16,9 +16,19 @@ export type UnifiedRow =
   | { kind: 'file-session'; key: string; path: string; session: ChangedFileSessionMatch }
   | { kind: 'file-change'; key: string; path: string; change: ChangedFileChangeRequestMatch }
   | { kind: 'change'; key: string; change: ChangeRequestSearchHit }
+  | { kind: 'resolve-change'; key: string; reference: string }
 
 export function emptyUnifiedSearchResponse(): UnifiedSearchResponse {
-  return { query: '', scopes: [], sessions: [], files: [], changes: [] }
+  return { query: '', scopes: [], sessions: [], files: [], changes: [], change_reference: '' }
+}
+
+/**
+ * A query that addresses a pull/merge request with nothing cached for it can
+ * still be resolved through the lookup dialog. Search itself never contacts a
+ * code host, so this row is the explicit opt-in.
+ */
+export function offersChangeResolve(response: UnifiedSearchResponse): boolean {
+  return Boolean(response.change_reference) && (response.changes ?? []).length === 0
 }
 
 /** Flattens every selectable hit in display order: sessions, files, changes. */
@@ -47,6 +57,9 @@ export function flattenUnifiedResults(response: UnifiedSearchResponse): UnifiedR
   }
   for (const change of response.changes ?? []) {
     rows.push({ kind: 'change', key: `change:${change.change_key}`, change })
+  }
+  if (offersChangeResolve(response)) {
+    rows.push({ kind: 'resolve-change', key: `resolve-change:${response.change_reference}`, reference: response.change_reference })
   }
   return rows
 }

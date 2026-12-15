@@ -282,6 +282,12 @@ export interface UnifiedSearchResponse {
   query: string
   /** Sources the query addressed: 'text', 'file', 'change'. */
   scopes: string[]
+  /**
+   * Query text when it addresses a pull/merge request (URL, number, or
+   * owner/repo#number), otherwise ''. A non-empty value with no cached
+   * change hit is the only case that offers an explicit resolve action.
+   */
+  change_reference: string
   sessions: SearchResult[]
   files: ChangedFileSearchHit[]
   changes: ChangeRequestSearchHit[]

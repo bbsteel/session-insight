@@ -8,7 +8,6 @@ import ProjectFilter, { type ProjectEntry } from './ProjectFilter'
 import ModelFilter, { type ModelEntry } from './ModelFilter'
 import AgentIcon from './AgentIcon'
 import BookmarkNoteEditor, { type BookmarkNoteAnchor, type BookmarkNoteTarget } from './BookmarkNoteEditor'
-import ChangeRequestLookupDialog from './ChangeRequestLookupDialog'
 import DeleteSessionDialog from './DeleteSessionDialog'
 import ExportImportModal from './ExportImportModal'
 import InstantTooltip from './InstantTooltip'
@@ -95,7 +94,6 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   // 过滤时只按本地元数据字段匹配。
   const [contentHits, setContentHits] = useState<Set<string> | null>(null)
   const [showExportImport, setShowExportImport] = useState(false)
-  const [showChangeRequestLookup, setShowChangeRequestLookup] = useState(false)
   const [version, setVersion] = useState('')
 
   // 版本号只取一次（进程生命周期内不变），失败时 footer 留空不打扰。
@@ -174,12 +172,9 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   }, [])
 
   useEffect(() => {
-    const openChangeRequestLookup = () => setShowChangeRequestLookup(true)
     const openExportImport = () => setShowExportImport(true)
-    window.addEventListener('si-open-change-request-lookup', openChangeRequestLookup)
     window.addEventListener('si-open-export-import', openExportImport)
     return () => {
-      window.removeEventListener('si-open-change-request-lookup', openChangeRequestLookup)
       window.removeEventListener('si-open-export-import', openExportImport)
     }
   }, [])
@@ -1189,12 +1184,6 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
           sessions={filtered}
           preferred={exportPreferred}
           onClose={() => setShowExportImport(false)}
-        />
-      )}
-      {showChangeRequestLookup && (
-        <ChangeRequestLookupDialog
-          onClose={() => setShowChangeRequestLookup(false)}
-          onSelectSession={onSelect}
         />
       )}
 

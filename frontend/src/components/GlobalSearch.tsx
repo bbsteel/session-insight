@@ -365,6 +365,9 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       case 'change':
         setLookupReference(row.change.web_url)
         break
+      case 'resolve-change':
+        setLookupReference(row.reference)
+        break
     }
     closeDropdown()
   }
@@ -411,6 +414,10 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
   }, [isMac])
 
   const groupCounts = useMemo(() => unifiedGroupCounts(results), [results])
+  const resolveRow = useMemo(
+    () => rows.find((row): row is Extract<UnifiedRow, { kind: 'resolve-change' }> => row.kind === 'resolve-change') ?? null,
+    [rows],
+  )
 
   const rowClassName = (index: number) =>
     `w-full border-b border-[var(--border-muted)] px-3 py-2 text-left transition-colors duration-fast last:border-b-0 ${
@@ -580,6 +587,29 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       )}
     </>
   )
+
+  const renderResolveChangeRow = (row: Extract<UnifiedRow, { kind: 'resolve-change' }>) => {
+    const index = rowIndexByKey.get(row.key) ?? -1
+    return (
+      <div key={row.key} className="group relative">
+        <button
+          onClick={() => selectRow(row)}
+          onMouseEnter={() => setActiveIndex(index)}
+          className={rowClassName(index)}
+          data-testid="search-resolve-change"
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-helper text-[var(--accent-blue)]">
+              {t('search.change.resolve', { reference: row.reference })}
+            </span>
+          </div>
+          <div className="mt-0.5 truncate pl-[20px] text-meta text-[var(--text-secondary)]">
+            {t('search.change.resolveHelp')}
+          </div>
+        </button>
+      </div>
+    )
+  }
 
   const renderFileChangeRow = (row: Extract<UnifiedRow, { kind: 'file-change' }>) => {
     const index = rowIndexByKey.get(row.key) ?? -1
@@ -757,6 +787,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
                   </div>
                 )}
                 {results.changes.map(change => renderChangeRow(change, `change:${change.change_key}`))}
+                {resolveRow && renderResolveChangeRow(resolveRow)}
               </>
             )}
           </div>
@@ -771,15 +802,6 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
           data-testid="global-snippets"
         >
           {t('snippets.open')}
-        </button>
-        <button
-          type="button"
-          onClick={() => window.dispatchEvent(new Event('si-open-change-request-lookup'))}
-          className="h-7 rounded-md border border-[var(--border-default)] px-1.5 text-meta font-medium text-[var(--text-secondary)] hover:border-[var(--accent-blue)]/50 hover:bg-[var(--accent-blue)]/10 hover:text-[var(--accent-blue)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-          title={t('git.lookup.open')}
-          data-testid="global-change-request-lookup"
-        >
-          {t('git.lookup.short')}
         </button>
         <button
           type="button"

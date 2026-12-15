@@ -2,18 +2,20 @@ import assert from 'node:assert/strict'
 import {
   emptyUnifiedSearchResponse,
   flattenUnifiedResults,
+  offersChangeResolve,
   unifiedGroupCounts,
   unifiedResultCount,
 } from '../.runtime/unified-search-test/unifiedSearch.js'
 
 const empty = emptyUnifiedSearchResponse()
-assert.deepEqual(empty, { query: '', scopes: [], sessions: [], files: [], changes: [] })
+assert.deepEqual(empty, { query: '', scopes: [], sessions: [], files: [], changes: [], change_reference: '' })
 assert.equal(unifiedResultCount(empty), 0)
 assert.deepEqual(unifiedGroupCounts(empty), { sessions: 0, files: 0, changes: 0 })
 
 const response = {
   query: 'handlers.go',
-  scopes: ['text', 'file'],
+  scopes: ['text', 'file', 'change'],
+  change_reference: '',
   sessions: [
     { session_id: 's1', agent_type: 'codex', project: 'p', name: 'Session one', updated_at: '', match: 'hit' },
   ],
@@ -81,6 +83,17 @@ assert.deepEqual(unifiedGroupCounts(response), { sessions: 1, files: 1, changes:
 
 const keys = rows.map(row => row.key)
 assert.equal(new Set(keys).size, keys.length, 'row keys must be unique for keyboard navigation')
+
+// An uncached PR/MR reference offers the explicit resolve action; a cached
+// hit never does.
+const uncached = { query: 'acme/widgets#4242', scopes: ['text', 'file', 'change'], change_reference: 'acme/widgets#4242', sessions: [], files: [], changes: [] }
+assert.equal(offersChangeResolve(uncached), true)
+assert.equal(offersChangeResolve(response), false)
+const resolveRows = flattenUnifiedResults(uncached)
+assert.equal(resolveRows.length, 1)
+assert.equal(resolveRows[0].kind, 'resolve-change')
+assert.equal(resolveRows[0].reference, 'acme/widgets#4242')
+assert.equal(offersChangeResolve({ ...uncached, changes: [{ change_key: 'c1' }] }), false, 'a cached hit replaces the resolve action')
 
 // Missing optional groups must not throw — a degraded backend response still renders.
 const partial = { query: 'x', scopes: ['text'] }

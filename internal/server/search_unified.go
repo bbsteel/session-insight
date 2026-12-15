@@ -33,11 +33,17 @@ const (
 // pull/merge request cache. Every group is cache-only: no source here performs
 // network access.
 type unifiedSearchResponse struct {
-	Query    string                      `json:"query"`
-	Scopes   []string                    `json:"scopes"`
-	Sessions []sessionSearchResult       `json:"sessions"`
-	Files    []db.ChangedFileSearchHit   `json:"files"`
-	Changes  []db.ChangeRequestSearchHit `json:"changes"`
+	Query  string   `json:"query"`
+	Scopes []string `json:"scopes"`
+	// ChangeReference is the query text when it is a hosted pull/merge request
+	// URL and "" otherwise. The UI offers an explicit "look this up" action
+	// when no cached change matched, which is the only path that may contact a
+	// code host. Bare numbers and owner/repo#number references are cache-only:
+	// the lookup dialog resolves URLs, so it cannot be offered for them.
+	ChangeReference string                      `json:"change_reference"`
+	Sessions        []sessionSearchResult       `json:"sessions"`
+	Files           []db.ChangedFileSearchHit   `json:"files"`
+	Changes         []db.ChangeRequestSearchHit `json:"changes"`
 }
 
 var (
@@ -56,6 +62,12 @@ type unifiedSearchIntent struct {
 	NormalizedURL  string
 	DisplayNumber  string
 	RepositorySlug string
+}
+
+// resolvableChangeReference reports whether the query is a hosted URL the
+// lookup dialog can resolve. Number-only references stay cache-only.
+func (intent unifiedSearchIntent) resolvableChangeReference() bool {
+	return strings.Contains(intent.Needle, "://")
 }
 
 func (intent unifiedSearchIntent) includes(scope string) bool {
@@ -181,6 +193,9 @@ func (s *Server) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) {
 
 	intent := classifyUnifiedQuery(query, r.URL.Query().Get("scope"), s.changeRegistry)
 	response.Scopes = intent.Scopes
+	if intent.resolvableChangeReference() {
+		response.ChangeReference = intent.Needle
+	}
 
 	if intent.includes(unifiedScopeText) {
 		sessions, err := s.searchSessions(intent.Needle, unifiedSessionLimit)
