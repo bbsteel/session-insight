@@ -224,6 +224,69 @@ export interface SearchResult {
   root_session_name?: string
 }
 
+/** One session whose recorded Git evidence changed a searched path. */
+export interface ChangedFileSessionMatch {
+  agent_type: string
+  session_id: string
+  session_name: string
+  project: string
+  updated_at: string
+  repository_entry_key: string
+  status: string
+  evidence_state: string
+  provisional?: boolean
+  stale?: boolean
+  /** Previous path when the query matched a rename source only. */
+  old_path?: string
+}
+
+/** One cached pull/merge request whose manifest contains a searched path. */
+export interface ChangedFileChangeRequestMatch {
+  change_key: string
+  kind: string
+  display_number: string
+  title: string
+  lifecycle_state: string
+  web_url: string
+  status: string
+  cache_state: string
+  old_path?: string
+}
+
+export interface ChangedFileSearchHit {
+  path: string
+  /** 'path' (exact), 'basename', or 'substring'. */
+  match_kind: string
+  sessions: ChangedFileSessionMatch[]
+  change_requests: ChangedFileChangeRequestMatch[]
+}
+
+export interface ChangeRequestSearchHit {
+  change_key: string
+  provider: string
+  kind: string
+  display_number: string
+  title: string
+  lifecycle_state: string
+  web_url: string
+  repository_slug: string
+  cache_state: string
+  /** 'url' | 'display_number' | 'provider_native' | 'title'. */
+  matched_on: string
+  linked_sessions: number
+  creation_sessions: number
+}
+
+/** Grouped payload behind the single global search box. */
+export interface UnifiedSearchResponse {
+  query: string
+  /** Sources the query addressed: 'text', 'file', 'change'. */
+  scopes: string[]
+  sessions: SearchResult[]
+  files: ChangedFileSearchHit[]
+  changes: ChangeRequestSearchHit[]
+}
+
 /** Mutually exclusive record completeness states (independent of capability). */
 export type RecordCompletenessState =
   | 'complete'

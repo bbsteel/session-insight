@@ -13,7 +13,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const currentSchemaVersion = 45
+const currentSchemaVersion = 46
 
 type DB struct {
 	conn *sql.DB
@@ -1018,6 +1018,11 @@ func migrate(conn *sql.DB) error {
 	// and adds change_host_profiles for immutable, revisioned OpenAPI adapter
 	// configurations.
 	if err := migrateGitAssociationV43(conn); err != nil {
+		return err
+	}
+	// Version 46 indexes the path and display-number columns unified search
+	// reads. Index-only: no table rebuild, no trigger change.
+	if err := migrateGitAssociationV46(conn); err != nil {
 		return err
 	}
 	// Version 41: persistent local excerpts. The CREATE TABLE above safely

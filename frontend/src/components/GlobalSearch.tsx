@@ -1,14 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
-import { fetchIndexStatus, fetchSearch, type IndexStatus } from '../api'
-import type { SearchResult } from '../types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { fetchIndexStatus, fetchUnifiedSearch, type IndexStatus } from '../api'
+import type { ChangedFileChangeRequestMatch, ChangeRequestSearchHit, SearchResult, UnifiedSearchResponse } from '../types'
+import { emptyUnifiedSearchResponse, flattenUnifiedResults, unifiedGroupCounts, type UnifiedRow } from '../unifiedSearch'
 import AgentIcon from './AgentIcon'
 import AISettingsModal from './AISettingsModal'
+import ChangeRequestLookupDialog from './ChangeRequestLookupDialog'
 import SettingsDialog from './SettingsDialog'
 import CodingQuotaPreview from './CodingQuotaPreview'
 import { LanguageSwitch } from './LanguageSwitch'
 import { ThemeSwitch } from './ThemeToggle'
 import { formatRelativeTime, useI18n, type Locale } from '../i18n'
 import { openOnModifiedClick, openSessionInNewTab } from '../sessionLink'
+
+// Backend enumerations that have translated labels. Unknown values fall back
+// to the raw stored value instead of rendering a missing translation key.
+const KNOWN_FILE_STATUSES = new Set(['added', 'modified', 'deleted', 'renamed', 'copied'])
+const KNOWN_PROVIDERS = new Set([
+  'github', 'gitlab', 'gitea', 'forgejo', 'bitbucket_cloud', 'bitbucket_data_center', 'azure_devops', 'gerrit',
+])
+const KNOWN_LIFECYCLE_STATES = new Set(['open', 'merged', 'closed', 'abandoned', 'unknown'])
+const KNOWN_EVIDENCE_STATES = new Set(['exact', 'estimated', 'missing', 'unavailable'])
+const KNOWN_CACHE_STATES = new Set(['stale', 'unavailable', 'offline'])
 
 const HISTORY_KEY = 'search-history'
 const HISTORY_LIMIT_KEY = 'search-history-limit'
@@ -156,7 +168,9 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
 }) {
   const { locale, t } = useI18n()
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<SearchResult[]>([])
+  const [results, setResults] = useState<UnifiedSearchResponse>(emptyUnifiedSearchResponse())
+  // Change-request hits open the existing PR/MR lookup dialog on their URL.
+  const [lookupReference, setLookupReference] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null)
   const [open, setOpen] = useState(false)
@@ -199,7 +213,9 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
   const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform)
   const isHistoryMode = !query.trim()
   const visibleHistory = sortAndTrim(history, historyLimit)
-  const listLength = isHistoryMode ? visibleHistory.length : results.length
+  const rows = useMemo(() => flattenUnifiedResults(results), [results])
+  const rowIndexByKey = useMemo(() => new Map(rows.map((row, index) => [row.key, index])), [rows])
+  const listLength = isHistoryMode ? visibleHistory.length : rows.length
 
   // Poll indexer progress: fast while running, slow when idle (to catch the next cycle).
   useEffect(() => {
@@ -227,15 +243,15 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
 
   useEffect(() => {
     if (!query.trim()) {
-      setResults([])
+      setResults(emptyUnifiedSearchResponse())
       setLoading(false)
       return
     }
     setLoading(true)
     debounceRef.current = setTimeout(() => {
-      fetchSearch(query.trim())
+      fetchUnifiedSearch(query.trim())
         .then(data => { setResults(data); setOpen(true); setActiveIndex(-1) })
-        .catch(() => setResults([]))
+        .catch(() => setResults(emptyUnifiedSearchResponse()))
         .finally(() => setLoading(false))
     }, 250)
     return () => clearTimeout(debounceRef.current)
@@ -314,13 +330,17 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       setHistory(entries)
       setActiveIndex(-1)
       if (entries.length > 0) setOpen(true)
-    } else if (results.length > 0) {
+    } else if (rows.length > 0) {
       setOpen(true)
     }
   }
 
-  const selectResult = (result: SearchResult) => {
-    recordQuery(query)
+  const closeDropdown = () => {
+    setOpen(false)
+    setQuery('')
+  }
+
+  const openSessionRow = (result: SearchResult) => {
     // Include the agent because session IDs are only unique within an agent.
     // It also lets the sidebar reveal and focus the exact result.
     // Subagent hits carry their root ancestor: the sidebar lists roots only,
@@ -329,8 +349,24 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       ? { id: result.root_session_id, agentType: result.root_agent_type, name: result.root_session_name ?? '' }
       : undefined
     onSelect?.(result.session_id, result.agent_type, true, query.trim(), rootRef)
-    setOpen(false)
-    setQuery('')
+  }
+
+  const selectRow = (row: UnifiedRow) => {
+    recordQuery(query)
+    switch (row.kind) {
+      case 'session':
+        openSessionRow(row.session)
+        break
+      case 'file-session':
+        // The sidebar filter cannot express a path query, so it is left alone.
+        onSelect?.(row.session.session_id, row.session.agent_type, true)
+        break
+      case 'file-change':
+      case 'change':
+        setLookupReference(row.change.web_url)
+        break
+    }
+    closeDropdown()
   }
 
   const selectHistory = (q: string) => {
@@ -356,10 +392,12 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       if (isHistoryMode) {
         selectHistory(visibleHistory[activeIndex].query)
       } else if (e.metaKey || e.ctrlKey) {
-        const r = results[activeIndex]
-        openSessionInNewTab(r.agent_type, r.session_id)
+        const row = rows[activeIndex]
+        if (row.kind === 'session' || row.kind === 'file-session') {
+          openSessionInNewTab(row.session.agent_type, row.session.session_id)
+        }
       } else {
-        selectResult(results[activeIndex])
+        selectRow(rows[activeIndex])
       }
     }
   }
@@ -371,6 +409,215 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
   }, [isMac])
+
+  const groupCounts = useMemo(() => unifiedGroupCounts(results), [results])
+
+  const rowClassName = (index: number) =>
+    `w-full border-b border-[var(--border-muted)] px-3 py-2 text-left transition-colors duration-fast last:border-b-0 ${
+      index === activeIndex ? 'bg-[var(--accent-blue)]/10' : 'hover:bg-[var(--bg-surface-hover)]'
+    }`
+
+  const fileStatusLabel = (status: string) =>
+    KNOWN_FILE_STATUSES.has(status) ? t(`search.file.status.${status}`) : status
+
+  const providerLabel = (provider: string) =>
+    KNOWN_PROVIDERS.has(provider) ? t(`git.provider.${provider}`) : provider
+
+  const lifecycleLabel = (state: string) =>
+    KNOWN_LIFECYCLE_STATES.has(state) ? t(`git.lifecycle.${state}`) : state
+
+  const evidenceStateLabel = (state: string) =>
+    KNOWN_EVIDENCE_STATES.has(state) ? t(`git.state.${state}`) : state
+
+  const cacheStateLabel = (state: string) =>
+    KNOWN_CACHE_STATES.has(state) ? t(`search.change.cache.${state}`) : ''
+
+  const renderSessionRow = (r: SearchResult, key: string) => {
+    const index = rowIndexByKey.get(key) ?? -1
+    return (
+      <div key={key} className="group relative">
+        <button
+          onClick={(e) => {
+            if (openOnModifiedClick(e, r.agent_type, r.session_id)) return
+            selectRow({ kind: 'session', key, session: r })
+          }}
+          onAuxClick={(e) => { openOnModifiedClick(e, r.agent_type, r.session_id) }}
+          onMouseEnter={() => setActiveIndex(index)}
+          className={`${rowClassName(index)} pr-8`}
+          data-testid="search-session-hit"
+        >
+          <div className="flex items-center gap-1.5">
+            <AgentIcon agentType={r.agent_type} size={14} />
+            <span className="min-w-0 flex-1 truncate text-helper text-[var(--text-primary)]">
+              {r.name || r.session_id}
+            </span>
+            {r.is_subagent && (
+              <span
+                className="flex-shrink-0 rounded border border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 px-1.5 text-meta text-[var(--accent-blue)]"
+                data-testid="search-hit-subagent"
+                title={r.root_session_name ? t('search.subagentOf', { name: r.root_session_name }) : t('search.subagent')}
+              >
+                {t('search.subagent')}
+              </span>
+            )}
+            {(r.source_missing || r.stale) && (
+              <span
+                className="flex-shrink-0 rounded border border-[var(--error)]/40 bg-[var(--error)]/10 px-1.5 text-meta text-[var(--error)]"
+                data-testid="search-hit-historical"
+                title={t('record.search.historical')}
+              >
+                {t('record.search.historical')}
+              </span>
+            )}
+            {r.project && (
+              <span className="max-w-[120px] flex-shrink-0 truncate rounded border border-[var(--border-muted)] bg-[var(--bg-inset)] px-1.5 text-meta text-[var(--text-secondary)]">
+                {r.project}
+              </span>
+            )}
+            {r.updated_at && (
+              <span className="flex-shrink-0 text-meta text-[var(--text-muted)]">{relTime(r.updated_at, locale)}</span>
+            )}
+          </div>
+          <div className="mt-0.5 truncate pl-[20px] text-helper text-[var(--text-secondary)]">
+            <HighlightedSnippet text={r.match} query={query} />
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); openSessionInNewTab(r.agent_type, r.session_id) }}
+          tabIndex={-1}
+          className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-sm text-[var(--text-muted)] opacity-0 transition-opacity duration-fast hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] group-hover:opacity-100 group-focus-within:opacity-100"
+          aria-label={t('session.openInNewTab')}
+          title={t('session.openInNewTab')}
+          data-testid="search-open-new-tab"
+        >
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </button>
+      </div>
+    )
+  }
+
+  const renderFileSessionRow = (row: Extract<UnifiedRow, { kind: 'file-session' }>) => {
+    const index = rowIndexByKey.get(row.key) ?? -1
+    const session = row.session
+    return (
+      <div key={row.key} className="group relative">
+        <button
+          onClick={() => selectRow(row)}
+          onMouseEnter={() => setActiveIndex(index)}
+          className={rowClassName(index)}
+          data-testid="search-file-session-hit"
+        >
+          <div className="flex items-center gap-1.5">
+            <AgentIcon agentType={session.agent_type} size={14} />
+            <span className="min-w-0 flex-1 truncate text-helper text-[var(--text-primary)]">
+              {session.session_name || session.session_id}
+            </span>
+            <span
+              className="flex-shrink-0 rounded border border-[var(--border-muted)] bg-[var(--bg-inset)] px-1.5 text-meta text-[var(--text-secondary)]"
+              data-testid="search-file-status"
+            >
+              {fileStatusLabel(session.status)}
+            </span>
+            <span
+              className={`flex-shrink-0 rounded border px-1.5 text-meta ${
+                session.evidence_state === 'exact'
+                  ? 'border-[var(--accent-green)]/30 text-[var(--accent-green)]'
+                  : 'border-[var(--warning)]/30 text-[var(--warning)]'
+              }`}
+              data-testid="search-file-evidence-state"
+            >
+              {evidenceStateLabel(session.evidence_state)}
+            </span>
+            {session.updated_at && (
+              <span className="flex-shrink-0 text-meta text-[var(--text-muted)]">{relTime(session.updated_at, locale)}</span>
+            )}
+          </div>
+          {session.old_path && (
+            <div className="mt-0.5 truncate pl-[20px] text-helper text-[var(--text-secondary)]">
+              {t('search.file.renamedFrom', { path: session.old_path })}
+            </div>
+          )}
+        </button>
+      </div>
+    )
+  }
+
+  const renderChangeRowBody = (
+    change: ChangeRequestSearchHit | ChangedFileChangeRequestMatch,
+    counts?: { linked: number; created: number; provider: string },
+  ) => (
+    <>
+      <div className="flex items-center gap-1.5">
+        <span className="flex-shrink-0 font-mono text-meta text-[var(--text-secondary)]">#{change.display_number}</span>
+        <span className="min-w-0 flex-1 truncate text-helper text-[var(--text-primary)]">
+          {change.title || change.web_url}
+        </span>
+        {change.lifecycle_state && (
+          <span className="flex-shrink-0 rounded border border-[var(--border-muted)] bg-[var(--bg-inset)] px-1.5 text-meta text-[var(--text-secondary)]">
+            {lifecycleLabel(change.lifecycle_state)}
+          </span>
+        )}
+        {cacheStateLabel(change.cache_state) && (
+          <span
+            className="flex-shrink-0 rounded border border-[var(--warning)]/30 px-1.5 text-meta text-[var(--warning)]"
+            data-testid="search-change-cache-state"
+          >
+            {cacheStateLabel(change.cache_state)}
+          </span>
+        )}
+      </div>
+      {counts && (
+        <div className="mt-0.5 flex items-center gap-2 pl-[20px] text-meta text-[var(--text-secondary)]">
+          <span>{providerLabel(counts.provider)}</span>
+          {counts.linked > 0 && <span>{t('search.change.linked', { count: counts.linked })}</span>}
+          {counts.created > 0 && <span>{t('search.change.created', { count: counts.created })}</span>}
+        </div>
+      )}
+    </>
+  )
+
+  const renderFileChangeRow = (row: Extract<UnifiedRow, { kind: 'file-change' }>) => {
+    const index = rowIndexByKey.get(row.key) ?? -1
+    return (
+      <div key={row.key} className="group relative">
+        <button
+          onClick={() => selectRow(row)}
+          onMouseEnter={() => setActiveIndex(index)}
+          className={rowClassName(index)}
+          title={t('search.change.open')}
+          data-testid="search-file-change-hit"
+        >
+          {renderChangeRowBody(row.change)}
+        </button>
+      </div>
+    )
+  }
+
+  const renderChangeRow = (change: ChangeRequestSearchHit, key: string) => {
+    const index = rowIndexByKey.get(key) ?? -1
+    return (
+      <div key={key} className="group relative">
+        <button
+          onClick={() => selectRow({ kind: 'change', key, change })}
+          onMouseEnter={() => setActiveIndex(index)}
+          className={rowClassName(index)}
+          title={t('search.change.open')}
+          data-testid="search-change-hit"
+        >
+          {renderChangeRowBody(change, {
+            linked: change.linked_sessions,
+            created: change.creation_sessions,
+            provider: change.provider,
+          })}
+        </button>
+      </div>
+    )
+  }
 
   return (
     <>
@@ -466,79 +713,50 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
               </>
             ) : (
               <>
-                {loading && results.length === 0 && <div className="px-3 py-2 text-helper text-[var(--text-muted)]">{t('search.searching')}</div>}
-                {!loading && results.length === 0 && <div className="px-3 py-2 text-helper text-[var(--text-muted)]">{t('search.noMatches')}</div>}
-                {results.length > 0 && (
-                  <div className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                    {t('search.results')}
+                {loading && rows.length === 0 && <div className="px-3 py-2 text-helper text-[var(--text-muted)]">{t('search.searching')}</div>}
+                {!loading && rows.length === 0 && <div className="px-3 py-2 text-helper text-[var(--text-muted)]">{t('search.noMatches')}</div>}
+                {groupCounts.sessions > 0 && (
+                  <div
+                    className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]"
+                    data-testid="search-group-sessions"
+                  >
+                    {t('search.group.sessions')} · {groupCounts.sessions}
                   </div>
                 )}
-                {results.map((r, i) => (
-                  <div key={`${r.agent_type}-${r.session_id}`} className="group relative">
-                    <button
-                      onClick={(e) => {
-                        if (openOnModifiedClick(e, r.agent_type, r.session_id)) return
-                        selectResult(r)
-                      }}
-                      onAuxClick={(e) => { openOnModifiedClick(e, r.agent_type, r.session_id) }}
-                      onMouseEnter={() => setActiveIndex(i)}
-                      className={`w-full border-b border-[var(--border-muted)] px-3 py-2 pr-8 text-left transition-colors duration-fast last:border-b-0 ${
-                        i === activeIndex ? 'bg-[var(--accent-blue)]/10' : 'hover:bg-[var(--bg-surface-hover)]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <AgentIcon agentType={r.agent_type} size={14} />
-                        <span className="min-w-0 flex-1 truncate text-helper text-[var(--text-primary)]">
-                          {r.name || r.session_id}
-                        </span>
-                        {r.is_subagent && (
-                          <span
-                            className="flex-shrink-0 rounded border border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 px-1.5 text-meta text-[var(--accent-blue)]"
-                            data-testid="search-hit-subagent"
-                            title={r.root_session_name ? t('search.subagentOf', { name: r.root_session_name }) : t('search.subagent')}
-                          >
-                            {t('search.subagent')}
-                          </span>
-                        )}
-                        {(r.source_missing || r.stale) && (
-                          <span
-                            className="flex-shrink-0 rounded border border-[var(--error)]/40 bg-[var(--error)]/10 px-1.5 text-meta text-[var(--error)]"
-                            data-testid="search-hit-historical"
-                            title={t('record.search.historical')}
-                          >
-                            {t('record.search.historical')}
-                          </span>
-                        )}
-                        {r.project && (
-                          <span className="max-w-[120px] flex-shrink-0 truncate rounded border border-[var(--border-muted)] bg-[var(--bg-inset)] px-1.5 text-meta text-[var(--text-secondary)]">
-                            {r.project}
-                          </span>
-                        )}
-                        {r.updated_at && (
-                          <span className="flex-shrink-0 text-meta text-[var(--text-muted)]">{relTime(r.updated_at, locale)}</span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 truncate pl-[20px] text-helper text-[var(--text-secondary)]">
-                        <HighlightedSnippet text={r.match} query={query} />
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => { e.stopPropagation(); openSessionInNewTab(r.agent_type, r.session_id) }}
-                      tabIndex={-1}
-                      className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-sm text-[var(--text-muted)] opacity-0 transition-opacity duration-fast hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] group-hover:opacity-100 group-focus-within:opacity-100"
-                      aria-label={t('session.openInNewTab')}
-                      title={t('session.openInNewTab')}
-                      data-testid="search-open-new-tab"
-                    >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                        <polyline points="15 3 21 3 21 9" />
-                        <line x1="10" y1="14" x2="21" y2="3" />
-                      </svg>
-                    </button>
+                {results.sessions.map(r => renderSessionRow(r, `session:${r.agent_type}:${r.session_id}`))}
+                {groupCounts.files > 0 && (
+                  <div
+                    className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]"
+                    data-testid="search-group-files"
+                  >
+                    {t('search.group.files')} · {groupCounts.files}
+                  </div>
+                )}
+                {results.files.map(file => (
+                  <div key={file.path} data-testid="search-file-hit">
+                    <div className="border-b border-[var(--border-muted)] bg-[var(--bg-inset)] px-3 py-1">
+                      <span className="block truncate font-mono text-meta text-[var(--text-secondary)]" title={file.path}>
+                        {file.path}
+                      </span>
+                    </div>
+                    {rows
+                      .filter(row => (row.kind === 'file-session' || row.kind === 'file-change') && row.path === file.path)
+                      .map(row => {
+                        if (row.kind === 'file-session') return renderFileSessionRow(row)
+                        if (row.kind === 'file-change') return renderFileChangeRow(row)
+                        return null
+                      })}
                   </div>
                 ))}
+                {groupCounts.changes > 0 && (
+                  <div
+                    className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]"
+                    data-testid="search-group-changes"
+                  >
+                    {t('search.group.changes')} · {groupCounts.changes}
+                  </div>
+                )}
+                {results.changes.map(change => renderChangeRow(change, `change:${change.change_key}`))}
               </>
             )}
           </div>
@@ -624,6 +842,13 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
         if (returnToSettingsAfterAISettings) setShowSettings(true)
         setReturnToSettingsAfterAISettings(false)
       }} />
+    )}
+    {lookupReference && (
+      <ChangeRequestLookupDialog
+        initialReference={lookupReference}
+        onClose={() => setLookupReference(null)}
+        onSelectSession={(id, agentType, focusSidebar) => { onSelect?.(id, agentType, focusSidebar) }}
+      />
     )}
     </>
   )
