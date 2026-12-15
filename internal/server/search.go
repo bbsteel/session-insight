@@ -10,12 +10,14 @@ import (
 )
 
 type sessionSearchResult struct {
-	SessionID     string `json:"session_id"`
-	AgentType     string `json:"agent_type"`
-	Project       string `json:"project"`
-	Name          string `json:"name"`
-	UpdatedAt     string `json:"updated_at"`
-	Match         string `json:"match"`
+	SessionID string `json:"session_id"`
+	AgentType string `json:"agent_type"`
+	Project   string `json:"project"`
+	Name      string `json:"name"`
+	UpdatedAt string `json:"updated_at"`
+	Match     string `json:"match"`
+	// MatchKind is the hit source: db.SearchHitTurnText or db.SearchHitMetadata.
+	MatchKind     string `json:"match_kind"`
 	SourceMissing bool   `json:"source_missing,omitempty"`
 	// Stale is an alias signal for historical-index hits (source missing).
 	Stale bool `json:"stale,omitempty"`
@@ -144,6 +146,7 @@ func (s *Server) searchSessions(q string, limit int) ([]sessionSearchResult, err
 			Name:          meta.Name,
 			UpdatedAt:     updatedAt,
 			Match:         r.Match,
+			MatchKind:     r.Source,
 			SourceMissing: stale,
 			Stale:         stale,
 		}

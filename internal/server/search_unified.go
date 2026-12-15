@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/bbsteel/session-insight/internal/changehost"
@@ -35,6 +36,10 @@ const (
 type unifiedSearchResponse struct {
 	Query  string   `json:"query"`
 	Scopes []string `json:"scopes"`
+	// ReferenceQuery reports whether the query carries a pull/merge request
+	// reference (URL, number, or owner/repo#number), so the UI can lead with
+	// the change-request group instead of path evidence.
+	ReferenceQuery bool `json:"reference_query"`
 	// ChangeReference is the query text when it is a hosted pull/merge request
 	// URL and "" otherwise. The UI offers an explicit "look this up" action
 	// when no cached change matched, which is the only path that may contact a
@@ -68,6 +73,12 @@ type unifiedSearchIntent struct {
 // lookup dialog can resolve. Number-only references stay cache-only.
 func (intent unifiedSearchIntent) resolvableChangeReference() bool {
 	return strings.Contains(intent.Needle, "://")
+}
+
+// carriesChangeReference reports whether the query addresses a pull/merge
+// request by reference rather than by free text.
+func (intent unifiedSearchIntent) carriesChangeReference() bool {
+	return intent.NormalizedURL != "" || intent.DisplayNumber != "" || intent.RepositorySlug != ""
 }
 
 func (intent unifiedSearchIntent) includes(scope string) bool {
@@ -193,6 +204,7 @@ func (s *Server) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) {
 
 	intent := classifyUnifiedQuery(query, r.URL.Query().Get("scope"), s.changeRegistry)
 	response.Scopes = intent.Scopes
+	response.ReferenceQuery = intent.carriesChangeReference()
 	if intent.resolvableChangeReference() {
 		response.ChangeReference = intent.Needle
 	}
@@ -202,7 +214,10 @@ func (s *Server) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("unified search: sessions: %v", err)
 		} else if sessions != nil {
-			response.Sessions = sessions
+			// FTS5 bm25 over trigram phrase hits carries no usable ordering
+			// for this box, so unified search sorts by recency instead. The
+			// plain /api/search endpoint keeps its relevance order.
+			response.Sessions = sortSessionsByRecency(sessions)
 		}
 	}
 	if intent.includes(unifiedScopeFile) {
@@ -233,4 +248,25 @@ func (s *Server) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) {
 func writeUnifiedSearch(w http.ResponseWriter, response unifiedSearchResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
+}
+
+// sortSessionsByRecency orders session hits newest first while keeping
+// session-metadata hits (identifier and name lookups) ahead of transcript
+// mentions. The sort is stable, so equal timestamps keep search order.
+func sortSessionsByRecency(sessions []sessionSearchResult) []sessionSearchResult {
+	sorted := make([]sessionSearchResult, len(sessions))
+	copy(sorted, sessions)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		left, right := sorted[i], sorted[j]
+		leftMetadata := left.MatchKind == db.SearchHitMetadata
+		rightMetadata := right.MatchKind == db.SearchHitMetadata
+		if leftMetadata != rightMetadata {
+			return leftMetadata
+		}
+		if left.UpdatedAt != right.UpdatedAt {
+			return left.UpdatedAt > right.UpdatedAt
+		}
+		return false
+	})
+	return sorted
 }

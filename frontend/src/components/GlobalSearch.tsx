@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { fetchIndexStatus, fetchUnifiedSearch, type IndexStatus } from '../api'
 import type { ChangedFileChangeRequestMatch, ChangeRequestSearchHit, SearchResult, UnifiedSearchResponse } from '../types'
-import { emptyUnifiedSearchResponse, flattenUnifiedResults, unifiedGroupCounts, type UnifiedRow } from '../unifiedSearch'
+import { emptyUnifiedSearchResponse, flattenUnifiedResults, unifiedGroups, type UnifiedRow } from '../unifiedSearch'
 import AgentIcon from './AgentIcon'
 import AISettingsModal from './AISettingsModal'
 import ChangeRequestLookupDialog from './ChangeRequestLookupDialog'
@@ -413,7 +413,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
     return () => document.removeEventListener('keydown', handler)
   }, [isMac])
 
-  const groupCounts = useMemo(() => unifiedGroupCounts(results), [results])
+  const groups = useMemo(() => unifiedGroups(results), [results])
   const resolveRow = useMemo(
     () => rows.find((row): row is Extract<UnifiedRow, { kind: 'resolve-change' }> => row.kind === 'resolve-change') ?? null,
     [rows],
@@ -439,14 +439,15 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
   const cacheStateLabel = (state: string) =>
     KNOWN_CACHE_STATES.has(state) ? t(`search.change.cache.${state}`) : ''
 
-  const renderSessionRow = (r: SearchResult, key: string) => {
+  const renderSessionRow = (row: Extract<UnifiedRow, { kind: 'session' }>) => {
+    const { key, session: r } = row
     const index = rowIndexByKey.get(key) ?? -1
     return (
       <div key={key} className="group relative">
         <button
           onClick={(e) => {
             if (openOnModifiedClick(e, r.agent_type, r.session_id)) return
-            selectRow({ kind: 'session', key, session: r })
+            selectRow(row)
           }}
           onAuxClick={(e) => { openOnModifiedClick(e, r.agent_type, r.session_id) }}
           onMouseEnter={() => setActiveIndex(index)}
@@ -485,7 +486,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
               <span className="flex-shrink-0 text-meta text-[var(--text-muted)]">{relTime(r.updated_at, locale)}</span>
             )}
           </div>
-          <div className="mt-0.5 truncate pl-[20px] text-helper text-[var(--text-secondary)]">
+          <div className="mt-0.5 line-clamp-2 pl-[20px] text-helper break-words text-[var(--text-secondary)]">
             <HighlightedSnippet text={r.match} query={query} />
           </div>
         </button>
@@ -519,7 +520,14 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
           className={rowClassName(index)}
           data-testid="search-file-session-hit"
         >
-          <div className="flex items-center gap-1.5">
+          <div
+            className="truncate font-mono text-meta text-[var(--text-secondary)]"
+            title={row.path}
+            data-testid="search-file-path"
+          >
+            {row.path}
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5">
             <AgentIcon agentType={session.agent_type} size={14} />
             <span className="min-w-0 flex-1 truncate text-helper text-[var(--text-primary)]">
               {session.session_name || session.session_id}
@@ -622,18 +630,26 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
           title={t('search.change.open')}
           data-testid="search-file-change-hit"
         >
-          {renderChangeRowBody(row.change)}
+          <div
+            className="truncate font-mono text-meta text-[var(--text-secondary)]"
+            title={row.path}
+            data-testid="search-file-path"
+          >
+            {row.path}
+          </div>
+          <div className="mt-0.5">{renderChangeRowBody(row.change)}</div>
         </button>
       </div>
     )
   }
 
-  const renderChangeRow = (change: ChangeRequestSearchHit, key: string) => {
+  const renderChangeRow = (row: Extract<UnifiedRow, { kind: 'change' }>) => {
+    const { key, change } = row
     const index = rowIndexByKey.get(key) ?? -1
     return (
       <div key={key} className="group relative">
         <button
-          onClick={() => selectRow({ kind: 'change', key, change })}
+          onClick={() => selectRow(row)}
           onMouseEnter={() => setActiveIndex(index)}
           className={rowClassName(index)}
           title={t('search.change.open')}
@@ -745,48 +761,25 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
               <>
                 {loading && rows.length === 0 && <div className="px-3 py-2 text-helper text-[var(--text-muted)]">{t('search.searching')}</div>}
                 {!loading && rows.length === 0 && <div className="px-3 py-2 text-helper text-[var(--text-muted)]">{t('search.noMatches')}</div>}
-                {groupCounts.sessions > 0 && (
-                  <div
-                    className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]"
-                    data-testid="search-group-sessions"
-                  >
-                    {t('search.group.sessions')} · {groupCounts.sessions}
-                  </div>
-                )}
-                {results.sessions.map(r => renderSessionRow(r, `session:${r.agent_type}:${r.session_id}`))}
-                {groupCounts.files > 0 && (
-                  <div
-                    className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]"
-                    data-testid="search-group-files"
-                  >
-                    {t('search.group.files')} · {groupCounts.files}
-                  </div>
-                )}
-                {results.files.map(file => (
-                  <div key={file.path} data-testid="search-file-hit">
-                    <div className="border-b border-[var(--border-muted)] bg-[var(--bg-inset)] px-3 py-1">
-                      <span className="block truncate font-mono text-meta text-[var(--text-secondary)]" title={file.path}>
-                        {file.path}
-                      </span>
+                {groups.map(group => (
+                  <div key={group.id} data-testid={`search-group-${group.id}`}>
+                    <div
+                      className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]"
+                      data-testid={`search-group-header-${group.id}`}
+                    >
+                      {t(`search.group.${group.id}`)} · {group.rows.length}
                     </div>
-                    {rows
-                      .filter(row => (row.kind === 'file-session' || row.kind === 'file-change') && row.path === file.path)
-                      .map(row => {
-                        if (row.kind === 'file-session') return renderFileSessionRow(row)
-                        if (row.kind === 'file-change') return renderFileChangeRow(row)
-                        return null
-                      })}
+                    {group.rows.map(row => {
+                      switch (row.kind) {
+                        case 'session': return renderSessionRow(row)
+                        case 'file-session': return renderFileSessionRow(row)
+                        case 'file-change': return renderFileChangeRow(row)
+                        case 'change': return renderChangeRow(row)
+                        default: return null
+                      }
+                    })}
                   </div>
                 ))}
-                {groupCounts.changes > 0 && (
-                  <div
-                    className="sticky top-0 bg-[var(--bg-surface)] px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-[var(--text-muted)]"
-                    data-testid="search-group-changes"
-                  >
-                    {t('search.group.changes')} · {groupCounts.changes}
-                  </div>
-                )}
-                {results.changes.map(change => renderChangeRow(change, `change:${change.change_key}`))}
                 {resolveRow && renderResolveChangeRow(resolveRow)}
               </>
             )}

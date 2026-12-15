@@ -4,20 +4,24 @@ import {
   flattenUnifiedResults,
   offersChangeResolve,
   unifiedGroupCounts,
+  unifiedGroups,
   unifiedResultCount,
 } from '../.runtime/unified-search-test/unifiedSearch.js'
 
 const empty = emptyUnifiedSearchResponse()
-assert.deepEqual(empty, { query: '', scopes: [], sessions: [], files: [], changes: [], change_reference: '' })
+assert.deepEqual(empty, { query: '', scopes: [], reference_query: false, sessions: [], files: [], changes: [], change_reference: '' })
 assert.equal(unifiedResultCount(empty), 0)
-assert.deepEqual(unifiedGroupCounts(empty), { sessions: 0, files: 0, changes: 0 })
+assert.deepEqual(unifiedGroups(empty), [])
+assert.deepEqual(unifiedGroupCounts(empty), { changes: 0, files: 0, 'file-changes': 0, metadata: 0, text: 0 })
 
 const response = {
   query: 'handlers.go',
   scopes: ['text', 'file', 'change'],
+  reference_query: false,
   change_reference: '',
   sessions: [
-    { session_id: 's1', agent_type: 'codex', project: 'p', name: 'Session one', updated_at: '', match: 'hit' },
+    { session_id: 's1', agent_type: 'codex', project: 'p', name: 'Session one', updated_at: '', match: 'hit', match_kind: 'turn_text' },
+    { session_id: 's2', agent_type: 'codex', project: 'handlers.go', name: 'Session two', updated_at: '', match: '项目: handlers.go', match_kind: 'session_metadata' },
   ],
   files: [
     {
@@ -26,8 +30,8 @@ const response = {
       sessions: [
         {
           agent_type: 'codex',
-          session_id: 's2',
-          session_name: 'Session two',
+          session_id: 's3',
+          session_name: 'Session three',
           project: 'p',
           updated_at: '',
           repository_entry_key: 'entry',
@@ -70,23 +74,29 @@ const response = {
 const rows = flattenUnifiedResults(response)
 assert.deepEqual(
   rows.map(row => row.kind),
-  ['session', 'file-session', 'file-change', 'change'],
-  'rows must follow group order: sessions, files, changes',
+  ['file-session', 'file-change', 'change', 'session', 'session'],
+  'rows must follow source order: file evidence, PRs/MRs, session metadata, transcript mentions',
 )
-assert.equal(rows[0].session.session_id, 's1')
-assert.equal(rows[1].path, 'internal/server/handlers.go')
-assert.equal(rows[1].session.session_id, 's2')
-assert.equal(rows[2].change.change_key, 'change-1')
-assert.equal(rows[3].change.display_number, '42')
-assert.equal(unifiedResultCount(response), 4)
-assert.deepEqual(unifiedGroupCounts(response), { sessions: 1, files: 1, changes: 1 })
+assert.deepEqual(unifiedGroups(response).map(group => group.id), ['files', 'file-changes', 'changes', 'metadata', 'text'])
+assert.equal(rows[0].path, 'internal/server/handlers.go')
+assert.equal(rows[0].session.session_id, 's3')
+assert.equal(rows[1].change.change_key, 'change-1')
+assert.equal(rows[2].change.display_number, '42')
+assert.equal(rows[3].session.session_id, 's2', 'metadata hits come before transcript mentions')
+assert.equal(rows[4].session.session_id, 's1')
+assert.equal(unifiedResultCount(response), 5)
+assert.deepEqual(unifiedGroupCounts(response), { changes: 1, files: 1, 'file-changes': 1, metadata: 1, text: 1 })
+
+// A reference query leads with change requests instead of path evidence.
+const referenceQuery = { ...response, reference_query: true }
+assert.deepEqual(unifiedGroups(referenceQuery).map(group => group.id), ['changes', 'files', 'file-changes', 'metadata', 'text'])
 
 const keys = rows.map(row => row.key)
 assert.equal(new Set(keys).size, keys.length, 'row keys must be unique for keyboard navigation')
 
 // An uncached PR/MR reference offers the explicit resolve action; a cached
 // hit never does.
-const uncached = { query: 'acme/widgets#4242', scopes: ['text', 'file', 'change'], change_reference: 'acme/widgets#4242', sessions: [], files: [], changes: [] }
+const uncached = { query: 'acme/widgets#4242', scopes: ['text', 'file', 'change'], reference_query: true, change_reference: 'acme/widgets#4242', sessions: [], files: [], changes: [] }
 assert.equal(offersChangeResolve(uncached), true)
 assert.equal(offersChangeResolve(response), false)
 const resolveRows = flattenUnifiedResults(uncached)

@@ -211,6 +211,8 @@ export interface SearchResult {
   name: string
   updated_at: string
   match: string
+  /** Hit source: 'turn_text' (transcript mention) or 'session_metadata'. */
+  match_kind?: string
   /** True when hit comes from a source_missing tombstone (historical index). */
   source_missing?: boolean
   stale?: boolean
@@ -282,6 +284,8 @@ export interface UnifiedSearchResponse {
   query: string
   /** Sources the query addressed: 'text', 'file', 'change'. */
   scopes: string[]
+  /** True when the query carries a pull/merge request reference. */
+  reference_query?: boolean
   /**
    * Query text when it addresses a pull/merge request (URL, number, or
    * owner/repo#number), otherwise ''. A non-empty value with no cached

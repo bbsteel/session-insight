@@ -247,6 +247,55 @@ func TestHandleUnifiedSearchReportsChangeReferenceForUncachedChange(t *testing.T
 	}
 }
 
+func TestSortSessionsByRecencyPutsMetadataFirstThenNewest(t *testing.T) {
+	sessions := []sessionSearchResult{
+		{SessionID: "old-text", MatchKind: db.SearchHitTurnText, UpdatedAt: "2026-01-01T00:00:00Z"},
+		{SessionID: "new-text", MatchKind: db.SearchHitTurnText, UpdatedAt: "2026-12-01T00:00:00Z"},
+		{SessionID: "metadata", MatchKind: db.SearchHitMetadata, UpdatedAt: "2026-02-01T00:00:00Z"},
+	}
+	sorted := sortSessionsByRecency(sessions)
+	if sorted[0].SessionID != "metadata" {
+		t.Fatalf("first = %q, want the metadata hit", sorted[0].SessionID)
+	}
+	if sorted[1].SessionID != "new-text" || sorted[2].SessionID != "old-text" {
+		t.Fatalf("transcript hits = %q, %q; want newest first", sorted[1].SessionID, sorted[2].SessionID)
+	}
+	if sessions[0].SessionID != "old-text" {
+		t.Fatal("sorting must not mutate the search order")
+	}
+}
+
+func TestHandleUnifiedSearchReportsHitSourceAndReferenceQuery(t *testing.T) {
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open db: %v", err)
+	}
+	defer database.Close()
+	if err := database.UpsertTurns("claude", "session-1", []db.TurnText{
+		{TurnIndex: 0, Role: "user", Content: "please refactor the unified search handler"},
+	}, 1); err != nil {
+		t.Fatalf("UpsertTurns: %v", err)
+	}
+	srv := New(database, nil)
+
+	req := httptest.NewRequest("GET", "/api/search/unified?q=unified+search", nil)
+	w := httptest.NewRecorder()
+	srv.Mux.ServeHTTP(w, req)
+	var response unifiedSearchResponse
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(response.Sessions) != 1 {
+		t.Fatalf("sessions = %+v, want one", response.Sessions)
+	}
+	if response.Sessions[0].MatchKind != db.SearchHitTurnText {
+		t.Fatalf("match kind = %q, want %q", response.Sessions[0].MatchKind, db.SearchHitTurnText)
+	}
+	if response.ReferenceQuery {
+		t.Fatal("free-text query must not report a change reference")
+	}
+}
+
 func TestHandleUnifiedSearchFileScopeSkipsSessionSearch(t *testing.T) {
 	database, err := db.Open(t.TempDir())
 	if err != nil {

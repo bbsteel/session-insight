@@ -9,7 +9,18 @@ import (
 
 const (
 	searchSnippetRadius = 60
-	maxQueryBytes       = 4096
+	// Snippets keep little leading context so a single-line result row still
+	// shows the matched text instead of cutting it off at the right edge.
+	searchSnippetLeading  = 20
+	searchSnippetTrailing = 60
+	maxQueryBytes         = 4096
+)
+
+// Hit sources. Callers group results by source instead of mixing transcript
+// mentions with session-metadata matches.
+const (
+	SearchHitTurnText = "turn_text"
+	SearchHitMetadata = "session_metadata"
 )
 
 // TurnSearchResult 是一条搜索命中记录。
@@ -17,6 +28,8 @@ type TurnSearchResult struct {
 	AgentType string `json:"agent_type"`
 	SessionID string `json:"session_id"`
 	Match     string `json:"match"` // 纯文本 snippet，无 HTML 标签
+	// Source distinguishes a transcript hit from a session-metadata hit.
+	Source string `json:"source"`
 }
 
 // SearchTurns 执行全文搜索。
@@ -60,7 +73,8 @@ func (db *DB) SearchTurns(q string, limit int) ([]TurnSearchResult, error) {
 		textResults = append(textResults, TurnSearchResult{
 			AgentType: agentType,
 			SessionID: sessionID,
-			Match:     snippetAround(content, q, searchSnippetRadius),
+			Match:     snippetAroundMatch(content, q, searchSnippetLeading, searchSnippetTrailing),
+			Source:    SearchHitTurnText,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -119,6 +133,7 @@ func (db *DB) searchSessionMetadata(q string, limit int) ([]TurnSearchResult, er
 			AgentType: agentType,
 			SessionID: sessionID,
 			Match:     sessionMetadataMatch(q, sessionID, resumeID, parentSessionID, name, project),
+			Source:    SearchHitMetadata,
 		})
 	}
 	return results, rows.Err()
