@@ -326,3 +326,48 @@ func TestPrepareFTSQuery_UTF8Truncation(t *testing.T) {
 		t.Fatalf("prepareFTSQuery not properly quoted: %q", q)
 	}
 }
+
+func TestSearchTurnsReportsHitSource(t *testing.T) {
+	database := setupSearchDB(t)
+	defer database.Close()
+
+	results, err := database.SearchTurns("hello world", 30)
+	if err != nil {
+		t.Fatalf("SearchTurns: %v", err)
+	}
+	if len(results) == 0 {
+		t.Fatal("expected a transcript hit")
+	}
+	for _, result := range results {
+		if result.Source != SearchHitTurnText {
+			t.Fatalf("transcript hit source = %q, want %q", result.Source, SearchHitTurnText)
+		}
+	}
+
+	// Session-table matches are a separate source from transcript text.
+	if err := database.UpsertSessionMeta("test", "meta-session", "/repo", "", "", "session-insight",
+		"Unique Metadata Name", "", "", 0, 0, time.Time{}, time.Now()); err != nil {
+		t.Fatalf("UpsertSessionMeta: %v", err)
+	}
+	metadata, err := database.SearchTurns("Unique Metadata Name", 30)
+	if err != nil {
+		t.Fatalf("SearchTurns metadata: %v", err)
+	}
+	if len(metadata) != 1 || metadata[0].SessionID != "meta-session" || metadata[0].Source != SearchHitMetadata {
+		t.Fatalf("session-metadata hit = %+v, want one %q hit", metadata, SearchHitMetadata)
+	}
+}
+
+func TestSnippetAroundMatchKeepsTheQueryVisible(t *testing.T) {
+	content := strings.Repeat("context ", 40) + "feature_model_client.py" + strings.Repeat(" tail", 40)
+	snippet := snippetAroundMatch(content, "feature_model_client.py", 20, 60)
+	if !strings.Contains(snippet, "feature_model_client.py") {
+		t.Fatalf("snippet lost the query: %q", snippet)
+	}
+	if strings.Index(snippet, "feature_model_client.py") > 40 {
+		t.Fatalf("query must sit near the start of the snippet: %q", snippet)
+	}
+	if !strings.HasPrefix(snippet, "…") || !strings.HasSuffix(snippet, "…") {
+		t.Fatalf("truncated snippet must be marked with ellipses: %q", snippet)
+	}
+}

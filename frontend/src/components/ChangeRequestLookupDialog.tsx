@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   APIError,
@@ -27,6 +27,8 @@ interface Props {
   onSelectSession?: (id: string, agentType?: string, focusSidebar?: boolean) => void
   session?: { id: string; agentType: string; repositories: SessionGitRepositoryEvidence[] }
   onLinked?: () => void
+  /** Pre-fills the reference input and resolves it once on open. */
+  initialReference?: string
 }
 
 function providerKey(provider: string): string {
@@ -136,9 +138,9 @@ function CreationSessionGroup({
   )
 }
 
-export default function ChangeRequestLookupDialog({ onClose, onSelectSession, session, onLinked }: Props) {
+export default function ChangeRequestLookupDialog({ onClose, onSelectSession, session, onLinked, initialReference }: Props) {
   const { t } = useI18n()
-  const [reference, setReference] = useState('')
+  const [reference, setReference] = useState(initialReference ?? '')
   // Keep sensitive host approval bound to the exact reference that produced
   // the approval prompt, rather than to editable input text.
   const [resolvedReference, setResolvedReference] = useState<string | null>(null)
@@ -164,8 +166,8 @@ export default function ChangeRequestLookupDialog({ onClose, onSelectSession, se
     [repositoryKey, session?.repositories],
   )
 
-  const runResolve = async () => {
-    const value = reference.trim()
+  const runResolve = async (override?: string) => {
+    const value = (override ?? reference).trim()
     if (!value) return
     const generation = ++resolveGenerationRef.current
     setLoading(true)
@@ -188,6 +190,16 @@ export default function ChangeRequestLookupDialog({ onClose, onSelectSession, se
       if (resolveGenerationRef.current === generation) setLoading(false)
     }
   }
+
+  // Unified search opens this dialog on a cached PR/MR URL; resolve it once so
+  // the linked and candidate sessions are visible without retyping.
+  const autoResolvedRef = useRef(false)
+  useEffect(() => {
+    if (autoResolvedRef.current || !initialReference) return
+    autoResolvedRef.current = true
+    void runResolve(initialReference)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialReference])
 
   const inspectHost = async () => {
     if (!resolvedReference) return

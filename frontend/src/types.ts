@@ -211,6 +211,8 @@ export interface SearchResult {
   name: string
   updated_at: string
   match: string
+  /** Hit source: 'turn_text' (transcript mention) or 'session_metadata'. */
+  match_kind?: string
   /** True when hit comes from a source_missing tombstone (historical index). */
   source_missing?: boolean
   stale?: boolean
@@ -222,6 +224,96 @@ export interface SearchResult {
   root_session_id?: string
   root_agent_type?: string
   root_session_name?: string
+}
+
+/** One session whose recorded Git evidence changed a searched path. */
+export interface ChangedFileSessionMatch {
+  agent_type: string
+  session_id: string
+  session_name: string
+  project: string
+  updated_at: string
+  repository_entry_key: string
+  status: string
+  evidence_state: string
+  provisional?: boolean
+  stale?: boolean
+  /** Previous path when the query matched a rename source only. */
+  old_path?: string
+}
+
+/** One cached pull/merge request whose manifest contains a searched path. */
+export interface ChangedFileChangeRequestMatch {
+  change_key: string
+  kind: string
+  display_number: string
+  title: string
+  lifecycle_state: string
+  web_url: string
+  status: string
+  cache_state: string
+  old_path?: string
+}
+
+export interface ChangedFileSearchHit {
+  path: string
+  /** 'path' (exact), 'basename', or 'substring'. */
+  match_kind: string
+  sessions: ChangedFileSessionMatch[]
+  change_requests: ChangedFileChangeRequestMatch[]
+}
+
+/** One session whose tool calls declared a change to a searched path. */
+export interface ToolPathSessionMatch {
+  agent_type: string
+  session_id: string
+  session_name: string
+  project: string
+  updated_at: string
+  operations: string[]
+  tools: string[]
+  previous_path?: string
+}
+
+export interface ToolPathSearchHit {
+  path: string
+  match_kind: string
+  sessions: ToolPathSessionMatch[]
+}
+
+export interface ChangeRequestSearchHit {
+  change_key: string
+  provider: string
+  kind: string
+  display_number: string
+  title: string
+  lifecycle_state: string
+  web_url: string
+  repository_slug: string
+  cache_state: string
+  /** 'url' | 'display_number' | 'provider_native' | 'title'. */
+  matched_on: string
+  linked_sessions: number
+  creation_sessions: number
+}
+
+/** Grouped payload behind the single global search box. */
+export interface UnifiedSearchResponse {
+  query: string
+  /** Sources the query addressed: 'text', 'file', 'change'. */
+  scopes: string[]
+  /** True when the query carries a pull/merge request reference. */
+  reference_query?: boolean
+  /**
+   * Query text when it addresses a pull/merge request (URL, number, or
+   * owner/repo#number), otherwise ''. A non-empty value with no cached
+   * change hit is the only case that offers an explicit resolve action.
+   */
+  change_reference: string
+  sessions: SearchResult[]
+  files: ChangedFileSearchHit[]
+  tool_paths: ToolPathSearchHit[]
+  changes: ChangeRequestSearchHit[]
 }
 
 /** Mutually exclusive record completeness states (independent of capability). */

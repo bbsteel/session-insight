@@ -1,4 +1,4 @@
-import type { AgentInfo, EditCall, PositionsResponse, ResumePlan, ResumeResult, SearchResult, SessionDetail, SessionSummary, SessionTerminalStatus, Snippet, TerminalFocusResult } from './types'
+import type { AgentInfo, EditCall, PositionsResponse, ResumePlan, ResumeResult, SearchResult, SessionDetail, SessionSummary, SessionTerminalStatus, Snippet, TerminalFocusResult, UnifiedSearchResponse } from './types'
 import type { CollaborationGraphDTO, FactEvidenceDTO } from './collaboration/types.js'
 import type {
   ChangeHostPreview,
@@ -663,6 +663,18 @@ export async function fetchPositions(
 export async function fetchSearch(q: string): Promise<SearchResult[]> {
   const params = new URLSearchParams({ q })
   const res = await fetch(`/api/search?${params}`)
+  if (!res.ok) throw await responseError(res, 'search_failed')
+  return res.json()
+}
+
+/**
+ * Grouped global search: transcript/metadata sessions, changed files, and
+ * cached pull/merge requests for one query. Cache-only — no source in the
+ * response contacts a code host.
+ */
+export async function fetchUnifiedSearch(q: string): Promise<UnifiedSearchResponse> {
+  const params = new URLSearchParams({ q })
+  const res = await fetch(`/api/search/unified?${params}`)
   if (!res.ok) throw await responseError(res, 'search_failed')
   return res.json()
 }

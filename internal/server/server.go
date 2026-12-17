@@ -211,6 +211,7 @@ func (s *Server) registerRoutes() {
 	s.Mux.HandleFunc("GET /api/sessions/{id}/analytics", s.handleSessionAnalytics)
 	s.Mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.Mux.HandleFunc("GET /api/search", s.handleSearch)
+	s.Mux.HandleFunc("GET /api/search/unified", s.handleUnifiedSearch)
 	s.Mux.HandleFunc("GET /api/index/status", s.handleIndexStatus)
 	s.Mux.HandleFunc("GET /api/version", s.handleVersion)
 	s.Mux.HandleFunc("POST /api/open-url", s.handleOpenURL)

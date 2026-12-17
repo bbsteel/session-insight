@@ -233,6 +233,40 @@ func (db *DB) DeleteOrphansByAgent(agentType string, knownSessionIDs []string) (
 // snippetAround 在 content 中找到 query 的第一次出现（大小写无关），
 // 返回其前后各 radius 字节的窗口，边界对齐至 rune。
 // 找不到时返回开头 120 字节。返回纯文本，无 HTML 标签。
+// snippetAroundMatch returns a snippet that keeps little context before the
+// match and more after it, so a truncated single-line row still shows the
+// matched text. A query that does not occur literally falls back to the
+// leading text of the content.
+func snippetAroundMatch(content, query string, before, after int) string {
+	lower := strings.ToLower(content)
+	idx := strings.Index(lower, strings.ToLower(query))
+	if idx < 0 {
+		return snippetAround(content, query, before+after)
+	}
+	lo := idx - before
+	if lo < 0 {
+		lo = 0
+	}
+	hi := idx + len(query) + after
+	if hi > len(content) {
+		hi = len(content)
+	}
+	for lo > 0 && !utf8.RuneStart(content[lo]) {
+		lo--
+	}
+	for hi < len(content) && !utf8.RuneStart(content[hi]) {
+		hi++
+	}
+	result := content[lo:hi]
+	if lo > 0 {
+		result = "…" + result
+	}
+	if hi < len(content) {
+		result = result + "…"
+	}
+	return result
+}
+
 func snippetAround(content, query string, radius int) string {
 	lower := strings.ToLower(content)
 	lowerQ := strings.ToLower(query)
