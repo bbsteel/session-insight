@@ -21,6 +21,7 @@ const KNOWN_PROVIDERS = new Set([
 const KNOWN_LIFECYCLE_STATES = new Set(['open', 'merged', 'closed', 'abandoned', 'unknown'])
 const KNOWN_EVIDENCE_STATES = new Set(['exact', 'estimated', 'missing', 'unavailable'])
 const KNOWN_CACHE_STATES = new Set(['stale', 'unavailable', 'offline'])
+const KNOWN_TOOL_OPERATIONS = new Set(['create', 'modify', 'delete', 'rename', 'read'])
 
 const HISTORY_KEY = 'search-history'
 const HISTORY_LIMIT_KEY = 'search-history-limit'
@@ -358,6 +359,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
         openSessionRow(row.session)
         break
       case 'file-session':
+      case 'tool-path':
         // The sidebar filter cannot express a path query, so it is left alone.
         onSelect?.(row.session.session_id, row.session.agent_type, true)
         break
@@ -396,7 +398,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
         selectHistory(visibleHistory[activeIndex].query)
       } else if (e.metaKey || e.ctrlKey) {
         const row = rows[activeIndex]
-        if (row.kind === 'session' || row.kind === 'file-session') {
+        if (row.kind === 'session' || row.kind === 'file-session' || row.kind === 'tool-path') {
           openSessionInNewTab(row.session.agent_type, row.session.session_id)
         }
       } else {
@@ -557,6 +559,54 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
               {t('search.file.renamedFrom', { path: session.old_path })}
             </div>
           )}
+        </button>
+      </div>
+    )
+  }
+
+  const toolOperationLabel = (operation: string) =>
+    KNOWN_TOOL_OPERATIONS.has(operation) ? t(`search.toolPath.operation.${operation}`) : operation
+
+  const renderToolPathRow = (row: Extract<UnifiedRow, { kind: 'tool-path' }>) => {
+    const index = rowIndexByKey.get(row.key) ?? -1
+    const session = row.session
+    return (
+      <div key={row.key} className="group relative">
+        <button
+          onClick={() => selectRow(row)}
+          onMouseEnter={() => setActiveIndex(index)}
+          className={rowClassName(index)}
+          data-testid="search-tool-path-hit"
+        >
+          <div
+            className="truncate font-mono text-meta text-[var(--text-secondary)]"
+            title={row.path}
+            data-testid="search-tool-path-path"
+          >
+            {row.path}
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5">
+            <AgentIcon agentType={session.agent_type} size={14} />
+            <span className="min-w-0 flex-1 truncate text-helper text-[var(--text-primary)]">
+              {session.session_name || session.session_id}
+            </span>
+            {session.operations.map(operation => (
+              <span
+                key={operation}
+                className="flex-shrink-0 rounded border border-[var(--border-muted)] bg-[var(--bg-inset)] px-1.5 text-meta text-[var(--text-secondary)]"
+                data-testid="search-tool-path-operation"
+              >
+                {toolOperationLabel(operation)}
+              </span>
+            ))}
+            {session.updated_at && (
+              <span className="flex-shrink-0 text-meta text-[var(--text-muted)]">{relTime(session.updated_at, locale)}</span>
+            )}
+          </div>
+          <div className="mt-0.5 truncate pl-[20px] text-meta text-[var(--text-secondary)]">
+            {session.tools.length > 0 ? t('search.toolPath.tools', { tools: session.tools.join(', ') }) : ''}
+            {session.previous_path ? ` · ${t('search.file.renamedFrom', { path: session.previous_path })}` : ''}
+          </div>
         </button>
       </div>
     )
@@ -773,6 +823,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
                       switch (row.kind) {
                         case 'session': return renderSessionRow(row)
                         case 'file-session': return renderFileSessionRow(row)
+                        case 'tool-path': return renderToolPathRow(row)
                         case 'file-change': return renderFileChangeRow(row)
                         case 'change': return renderChangeRow(row)
                         default: return null

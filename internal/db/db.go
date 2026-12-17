@@ -13,7 +13,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const currentSchemaVersion = 46
+const currentSchemaVersion = 47
 
 type DB struct {
 	conn *sql.DB
@@ -1025,6 +1025,16 @@ func migrate(conn *sql.DB) error {
 	if err := migrateGitAssociationV46(conn); err != nil {
 		return err
 	}
+
+	// Version 47: indexed tool-call paths. Historical sessions carry no Git
+	// file evidence (their baselines were never captured), so the paths a
+	// session's edit/write tools declared are the only record of "this session
+	// changed this file". Watermarks are cleared so every existing session is
+	// re-indexed once and backfills the table.
+	if err := migrateSessionToolPaths(conn); err != nil {
+		return err
+	}
+
 	// Version 41: persistent local excerpts. The CREATE TABLE above safely
 	// creates it for both fresh installs and existing databases.
 
@@ -1450,4 +1460,50 @@ func migrateAIGenerationsV17(conn *sql.DB) (retErr error) {
 	}
 	committed = true
 	return nil
+}
+
+func migrateSessionToolPaths(conn *sql.DB) error {
+	tx, err := conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	versionResult, err := tx.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES (47)`)
+	if err != nil {
+		return fmt.Errorf("record tool-path migration: %w", err)
+	}
+	applied, err := versionResult.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+			CREATE TABLE IF NOT EXISTS session_tool_paths (
+				agent_type TEXT NOT NULL,
+				session_id TEXT NOT NULL,
+				ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+				path TEXT NOT NULL,
+				basename TEXT NOT NULL,
+				previous_path TEXT NOT NULL DEFAULT '',
+				operation TEXT NOT NULL CHECK (operation IN ('create','modify','delete','rename','read')),
+				tool_name TEXT NOT NULL DEFAULT '',
+				tool_call_id TEXT NOT NULL DEFAULT '',
+				turn_index INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (agent_type, session_id, ordinal),
+				FOREIGN KEY (agent_type, session_id) REFERENCES sessions(agent_type, id) ON DELETE CASCADE,
+				CHECK (path <> '')
+			);
+			CREATE INDEX IF NOT EXISTS idx_session_tool_paths_basename ON session_tool_paths(basename);
+			CREATE INDEX IF NOT EXISTS idx_session_tool_paths_path ON session_tool_paths(path);
+		`); err != nil {
+		return fmt.Errorf("v47 session tool paths: %w", err)
+	}
+	if applied > 0 {
+		if _, err := tx.Exec(`DELETE FROM index_watermarks WHERE EXISTS (
+			SELECT 1 FROM sessions WHERE sessions.agent_type = index_watermarks.agent_type
+			AND sessions.id = index_watermarks.session_id
+		)`); err != nil {
+			return fmt.Errorf("schedule tool-path backfill: %w", err)
+		}
+	}
+	return tx.Commit()
 }

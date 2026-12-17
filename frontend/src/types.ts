@@ -263,6 +263,24 @@ export interface ChangedFileSearchHit {
   change_requests: ChangedFileChangeRequestMatch[]
 }
 
+/** One session whose tool calls declared a change to a searched path. */
+export interface ToolPathSessionMatch {
+  agent_type: string
+  session_id: string
+  session_name: string
+  project: string
+  updated_at: string
+  operations: string[]
+  tools: string[]
+  previous_path?: string
+}
+
+export interface ToolPathSearchHit {
+  path: string
+  match_kind: string
+  sessions: ToolPathSessionMatch[]
+}
+
 export interface ChangeRequestSearchHit {
   change_key: string
   provider: string
@@ -294,6 +312,7 @@ export interface UnifiedSearchResponse {
   change_reference: string
   sessions: SearchResult[]
   files: ChangedFileSearchHit[]
+  tool_paths: ToolPathSearchHit[]
   changes: ChangeRequestSearchHit[]
 }
 

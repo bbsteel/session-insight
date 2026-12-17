@@ -48,6 +48,7 @@ type unifiedSearchResponse struct {
 	ChangeReference string                      `json:"change_reference"`
 	Sessions        []sessionSearchResult       `json:"sessions"`
 	Files           []db.ChangedFileSearchHit   `json:"files"`
+	ToolPaths       []db.ToolPathSearchHit      `json:"tool_paths"`
 	Changes         []db.ChangeRequestSearchHit `json:"changes"`
 }
 
@@ -191,11 +192,12 @@ func trailingPathNumber(raw string) string {
 func (s *Server) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	response := unifiedSearchResponse{
-		Query:    query,
-		Scopes:   []string{},
-		Sessions: []sessionSearchResult{},
-		Files:    []db.ChangedFileSearchHit{},
-		Changes:  []db.ChangeRequestSearchHit{},
+		Query:     query,
+		Scopes:    []string{},
+		Sessions:  []sessionSearchResult{},
+		Files:     []db.ChangedFileSearchHit{},
+		ToolPaths: []db.ToolPathSearchHit{},
+		Changes:   []db.ChangeRequestSearchHit{},
 	}
 	if query == "" || s.DB == nil {
 		writeUnifiedSearch(w, response)
@@ -226,6 +228,16 @@ func (s *Server) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) {
 			log.Printf("unified search: files: %v", err)
 		} else if files != nil {
 			response.Files = files
+		}
+	}
+	if intent.includes(unifiedScopeFile) {
+		// Tool-call paths are the only change record for sessions whose Git
+		// baseline was never captured, so they run alongside Git evidence.
+		toolPaths, err := s.DB.SearchToolPaths(intent.Needle, unifiedFileLimit)
+		if err != nil {
+			log.Printf("unified search: tool paths: %v", err)
+		} else if toolPaths != nil {
+			response.ToolPaths = toolPaths
 		}
 	}
 	if intent.includes(unifiedScopeChange) {

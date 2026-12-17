@@ -647,8 +647,10 @@ func (ix *Indexer) indexSession(ctx context.Context, r reader.BaseSessionReader,
 	collabElapsed := time.Since(collabStarted)
 
 	turns := buildTurnTexts(persisted, detail, renderEvents)
+	toolPaths := buildSessionToolPaths(renderEvents)
 	writeStarted := time.Now()
-	// Atomic metadata + turns + provenance so list/detail never mix revisions.
+	// Atomic metadata + turns + tool paths + provenance so list/detail never
+	// mix revisions.
 	if err := ix.withIndexWrite(func() error {
 		return ix.db.ReplaceSessionSnapshot(db.SessionSnapshotWrite{
 			AgentType:           agentType,
@@ -658,6 +660,7 @@ func (ix *Indexer) indexSession(ctx context.Context, r reader.BaseSessionReader,
 			RolledBackTurnCount: detail.RolledBackTurnCount,
 			MessageCount:        persisted.MessageCount,
 			Turns:               turns,
+			ToolPaths:           toolPaths,
 			Provenance:          detail.Provenance,
 			Revision:            revision,
 		})

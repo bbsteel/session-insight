@@ -3,6 +3,7 @@ import type {
   ChangedFileSessionMatch,
   ChangeRequestSearchHit,
   SearchResult,
+  ToolPathSessionMatch,
   UnifiedSearchResponse,
 } from './types'
 
@@ -14,6 +15,7 @@ import type {
 export type UnifiedRow =
   | { kind: 'session'; key: string; session: SearchResult; matchKind: string }
   | { kind: 'file-session'; key: string; path: string; session: ChangedFileSessionMatch }
+  | { kind: 'tool-path'; key: string; path: string; session: ToolPathSessionMatch }
   | { kind: 'file-change'; key: string; path: string; change: ChangedFileChangeRequestMatch }
   | { kind: 'change'; key: string; change: ChangeRequestSearchHit }
   | { kind: 'resolve-change'; key: string; reference: string }
@@ -23,7 +25,7 @@ export type UnifiedRow =
  * mention is never presented next to recorded Git evidence as if they were
  * the same kind of answer.
  */
-export type UnifiedGroupId = 'changes' | 'files' | 'file-changes' | 'metadata' | 'text'
+export type UnifiedGroupId = 'changes' | 'files' | 'tool-files' | 'tool-reads' | 'file-changes' | 'metadata' | 'text'
 
 export interface UnifiedGroup {
   id: UnifiedGroupId
@@ -31,7 +33,16 @@ export interface UnifiedGroup {
 }
 
 export function emptyUnifiedSearchResponse(): UnifiedSearchResponse {
-  return { query: '', scopes: [], reference_query: false, change_reference: '', sessions: [], files: [], changes: [] }
+  return {
+    query: '',
+    scopes: [],
+    reference_query: false,
+    change_reference: '',
+    sessions: [],
+    files: [],
+    tool_paths: [],
+    changes: [],
+  }
 }
 
 /**
@@ -45,9 +56,9 @@ export function offersChangeResolve(response: UnifiedSearchResponse): boolean {
 
 /**
  * Groups hits by source, strongest evidence first: change requests when the
- * query is a reference, then recorded file changes (sessions, then PR/MR
- * manifests), then session metadata, then transcript mentions. Empty groups
- * are omitted.
+ * query is a reference, then recorded file changes (Git evidence, then
+ * tool-call writes, then PR/MR manifests), then session metadata, then
+ * transcript mentions. Empty groups are omitted.
  */
 export function unifiedGroups(response: UnifiedSearchResponse): UnifiedGroup[] {
   const changes: UnifiedRow[] = (response.changes ?? []).map(change => ({
@@ -75,6 +86,20 @@ export function unifiedGroups(response: UnifiedSearchResponse): UnifiedGroup[] {
       })
     }
   }
+  const toolPaths: UnifiedRow[] = []
+  const toolReads: UnifiedRow[] = []
+  for (const hit of response.tool_paths ?? []) {
+    for (const session of hit.sessions ?? []) {
+      const row = {
+        kind: 'tool-path' as const,
+        key: `tool-path:${hit.path}:${session.agent_type}:${session.session_id}`,
+        path: hit.path,
+        session,
+      }
+      if (session.operations.some(operation => operation !== 'read')) toolPaths.push(row)
+      else toolReads.push(row)
+    }
+  }
   const metadata: UnifiedRow[] = []
   const text: UnifiedRow[] = []
   for (const session of response.sessions ?? []) {
@@ -92,9 +117,11 @@ export function unifiedGroups(response: UnifiedSearchResponse): UnifiedGroup[] {
   const groups: UnifiedGroup[] = []
   if (response.reference_query && changes.length > 0) groups.push({ id: 'changes', rows: changes })
   if (fileSessions.length > 0) groups.push({ id: 'files', rows: fileSessions })
+  if (toolPaths.length > 0) groups.push({ id: 'tool-files', rows: toolPaths })
   if (fileChanges.length > 0) groups.push({ id: 'file-changes', rows: fileChanges })
   if (!response.reference_query && changes.length > 0) groups.push({ id: 'changes', rows: changes })
   if (metadata.length > 0) groups.push({ id: 'metadata', rows: metadata })
+  if (toolReads.length > 0) groups.push({ id: 'tool-reads', rows: toolReads })
   if (text.length > 0) groups.push({ id: 'text', rows: text })
   return groups
 }
@@ -118,7 +145,15 @@ export function unifiedResultCount(response: UnifiedSearchResponse): number {
 
 /** Row counts per source, used for section headers and tests. */
 export function unifiedGroupCounts(response: UnifiedSearchResponse): Record<UnifiedGroupId, number> {
-  const counts: Record<UnifiedGroupId, number> = { changes: 0, files: 0, 'file-changes': 0, metadata: 0, text: 0 }
+  const counts: Record<UnifiedGroupId, number> = {
+    changes: 0,
+    files: 0,
+    'tool-files': 0,
+    'tool-reads': 0,
+    'file-changes': 0,
+    metadata: 0,
+    text: 0,
+  }
   for (const group of unifiedGroups(response)) counts[group.id] = group.rows.length
   return counts
 }

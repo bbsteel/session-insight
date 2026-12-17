@@ -17,12 +17,14 @@ type SessionSnapshotWrite struct {
 	RolledBackTurnCount int
 	MessageCount        int
 	Turns               []TurnText
+	ToolPaths           []SessionToolPath
 	Provenance          *model.SessionProvenance
 	Revision            int64
 }
 
-// ReplaceSessionSnapshot commits session metadata, turn texts, watermark, and
-// provenance in a single transaction so list/detail never see mixed revisions.
+// ReplaceSessionSnapshot commits session metadata, turn texts, tool-call
+// paths, watermark, and provenance in a single transaction so list/detail
+// never see mixed revisions.
 func (db *DB) ReplaceSessionSnapshot(w SessionSnapshotWrite) error {
 	if w.AgentType == "" {
 		w.AgentType = w.Session.AgentType
@@ -130,6 +132,10 @@ func (db *DB) ReplaceSessionSnapshot(w SessionSnapshotWrite) error {
 		); err != nil {
 			return fmt.Errorf("insert new turn: %w", err)
 		}
+	}
+
+	if err := replaceSessionToolPathsTx(tx, w.AgentType, sess.ID, w.ToolPaths); err != nil {
+		return err
 	}
 
 	if _, err := tx.Exec(

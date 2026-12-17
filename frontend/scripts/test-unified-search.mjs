@@ -9,10 +9,10 @@ import {
 } from '../.runtime/unified-search-test/unifiedSearch.js'
 
 const empty = emptyUnifiedSearchResponse()
-assert.deepEqual(empty, { query: '', scopes: [], reference_query: false, sessions: [], files: [], changes: [], change_reference: '' })
+assert.deepEqual(empty, { query: '', scopes: [], reference_query: false, sessions: [], files: [], tool_paths: [], changes: [], change_reference: '' })
 assert.equal(unifiedResultCount(empty), 0)
 assert.deepEqual(unifiedGroups(empty), [])
-assert.deepEqual(unifiedGroupCounts(empty), { changes: 0, files: 0, 'file-changes': 0, metadata: 0, text: 0 })
+assert.deepEqual(unifiedGroupCounts(empty), { changes: 0, files: 0, 'tool-files': 0, 'tool-reads': 0, 'file-changes': 0, metadata: 0, text: 0 })
 
 const response = {
   query: 'handlers.go',
@@ -85,7 +85,7 @@ assert.equal(rows[2].change.display_number, '42')
 assert.equal(rows[3].session.session_id, 's2', 'metadata hits come before transcript mentions')
 assert.equal(rows[4].session.session_id, 's1')
 assert.equal(unifiedResultCount(response), 5)
-assert.deepEqual(unifiedGroupCounts(response), { changes: 1, files: 1, 'file-changes': 1, metadata: 1, text: 1 })
+assert.deepEqual(unifiedGroupCounts(response), { changes: 1, files: 1, 'tool-files': 0, 'tool-reads': 0, 'file-changes': 1, metadata: 1, text: 1 })
 
 // A reference query leads with change requests instead of path evidence.
 const referenceQuery = { ...response, reference_query: true }
