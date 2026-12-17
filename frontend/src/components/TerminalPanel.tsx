@@ -647,6 +647,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
     let stickyNextTextEl: HTMLSpanElement | null = null
     let stickyTextEl: HTMLSpanElement | null = null
     let currentStickyRange: UserHighlightRange | null = null
+    let stickyTopRange: UserHighlightRange | null = null
     let currentStickyNextKey: string | null = null
     const nextUserMessage = (range: UserHighlightRange): UserHighlightRange | null => {
       const ranges = userPositionsRef.current
@@ -658,18 +659,17 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       const index = ranges.findIndex(candidate => candidate.key === range.key)
       return index > 0 ? ranges[index - 1] : null
     }
-    const showStickyUserMsg = (range: UserHighlightRange | null) => {
+    const showStickyUserMsg = (range: UserHighlightRange | null, topUser = range) => {
       if (!stickyBarEl) return
       const nextUser = range && nextUserMessage(range)
+      stickyTopRange = topUser
       currentStickyRange = range
       currentStickyNextKey = nextUser?.key ?? null
-      if (!range) {
+      if (!topUser) {
         stickyBarEl.style.display = 'none'
         if (stickyNextBarEl) stickyNextBarEl.style.display = 'none'
         return
       }
-      const previousUser = previousUserMessage(range)
-      const topUser = previousUser ?? range
       stickyBarEl.style.display = 'flex'
       if (stickyLabelEl) {
         stickyLabelEl.textContent = `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
@@ -691,24 +691,33 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
         stickyTextEl.title = text
       }
     }
+    const centeredViewportTop = (row: number) => Math.min(term.buffer.active.baseY, Math.max(0, row - Math.floor(term.rows / 2)))
     const updateStickyUserMsg = () => {
       if (disposed || !stickyBarEl) return
       const visibleSticky = computeStickyUserMsg()
-      // jumpToPosition centers the selected prompt, leaving its predecessor
-      // just above the viewport. Keep the selected prompt as the navigation
-      // anchor in that specific layout so another bottom-bar click advances
-      // to the following message instead of reverting to the old one.
-      const next = currentStickyRange && visibleSticky && nextUserMessage(visibleSticky)?.key === currentStickyRange.key
-        ? currentStickyRange
-        : visibleSticky
-      const nextUser = next && nextUserMessage(next)
-      if ((next?.key ?? null) === (currentStickyRange?.key ?? null) && (nextUser?.key ?? null) === currentStickyNextKey) return
-      showStickyUserMsg(next)
+      // A centered jump can leave several short turns in view. Keep the
+      // clicked prompt as the navigation anchor only at that exact landing row.
+      if (currentStickyRange && currentStickyRange !== stickyTopRange) {
+        const selected = userPositionsRef.current.find(prompt => prompt.key === currentStickyRange?.key)
+        if (selected) {
+          const selectedRow = resolveUserRow(selected.lineStart, selected.logicalStart)
+          const buffer = term.buffer.active
+          const landingRow = centeredViewportTop(selectedRow)
+          if (buffer.viewportY === landingRow) {
+            showStickyUserMsg(selected, previousUserMessage(selected) ?? selected)
+            return
+          }
+        }
+      }
+      const nextUser = visibleSticky && nextUserMessage(visibleSticky)
+      if (visibleSticky === stickyTopRange && visibleSticky === currentStickyRange
+        && (nextUser?.key ?? null) === currentStickyNextKey) return
+      showStickyUserMsg(visibleSticky)
     }
     const onStickyClick = () => {
-      const r = currentStickyRange && (previousUserMessage(currentStickyRange) ?? currentStickyRange)
+      const r = stickyTopRange
       if (!r) return
-      showStickyUserMsg(r)
+      showStickyUserMsg(r, previousUserMessage(r) ?? r)
       onJumpToUserMessageRef.current?.(r.lineStart, r.logicalStart)
     }
     const onStickyNextClick = () => {
@@ -716,7 +725,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       if (!r) return
       // Update both bars before xterm emits its asynchronous scroll event, so
       // repeated clicks keep advancing even while the viewport is settling.
-      showStickyUserMsg(r)
+      showStickyUserMsg(r, previousUserMessage(r) ?? r)
       onJumpToUserMessageRef.current?.(r.lineStart, r.logicalStart)
     }
     let onStickyKeyDown: (e: KeyboardEvent) => void = () => {}
@@ -1157,7 +1166,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
           line = Math.max(0, toDisplayLine(lineStart))
         }
         openAtTop = false
-        term.scrollToLine(Math.max(0, line - Math.floor(term.rows / 2)))
+        term.scrollToLine(centeredViewportTop(line))
         flashLines(line, 1)
         return true
       }
@@ -1709,7 +1718,7 @@ const snapshotTerminal = () => {
           stickyNextTextEl.title = text
         }
         if (stickyLabelEl) {
-          const topUser = currentStickyRange && (previousUserMessage(currentStickyRange) ?? currentStickyRange)
+          const topUser = stickyTopRange
           stickyLabelEl.textContent = topUser
             ? `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
             : ''
@@ -2453,7 +2462,7 @@ const snapshotTerminal = () => {
           },
           scrollToLineCentered: (line) => {
             openAtTop = false
-            term.scrollToLine(Math.max(0, line - Math.floor(term.rows / 2)))
+            term.scrollToLine(centeredViewportTop(line))
           },
           getMetrics,
           getSelectionText: () => term.getSelection(),
@@ -2484,7 +2493,7 @@ const snapshotTerminal = () => {
               if (found && selection) {
                 openAtTop = false
                 const line = selection.start.y
-                term.scrollToLine(Math.max(0, line - Math.floor(term.rows / 2)))
+                term.scrollToLine(centeredViewportTop(line))
                 flashLines(line, 1)
               }
               return found
@@ -2608,9 +2617,11 @@ const snapshotTerminal = () => {
             }
           },
           refreshContent: async () => {
-            if (!hasWrittenOnce || currentCols === 0) return 'unchanged'
+            if (!hasWrittenOnce || currentCols === 0 || renderInFlight || writingContent) return 'pending'
+            const generation = renderGeneration
             const ansi = await fetchRenderANSI(sessionId, currentCols, tsKinds)
-            if (disposed || ansi === rawAnsi) return 'unchanged'
+            if (disposed || generation !== renderGeneration || writingContent) return 'pending'
+            if (ansi === rawAnsi) return 'unchanged'
             const buf = term.buffer.active
             // Pin to bottom when already there, or when live-follow is on
             // (explicit tail -f mode for active sessions).

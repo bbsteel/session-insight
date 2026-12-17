@@ -286,3 +286,12 @@ func TestMarkdownInlineCodeOnWarningSlot(t *testing.T) {
 		t.Errorf("inline code should render on the warning slot:\n%q", out)
 	}
 }
+
+func TestCodexMarkdownHighlights(t *testing.T) {
+	output := strings.Join(renderAgentMarkdown("## Title\n1. **Strong** and `code`", ColFg, 100, true), "\n")
+	for token, color := range map[string]Color{"## Title": ColWarning, "Strong": ColErrorBright, "code": ColSuccess, "1.": ColTool} {
+		if !strings.Contains(output, fg(color)+token) {
+			t.Errorf("wrong style for %q in %q", token, output)
+		}
+	}
+}

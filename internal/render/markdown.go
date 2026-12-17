@@ -37,9 +37,13 @@ var md = goldmark.New(goldmark.WithExtensions(extension.GFM))
 // ANSI lines (no trailing newline on each; the caller prefixes and terminates
 // them). defaultFg is the base foreground for ordinary prose.
 func renderMarkdownDoc(source string, defaultFg Color, termWidth int) []string {
+	return renderAgentMarkdown(source, defaultFg, termWidth, false)
+}
+
+func renderAgentMarkdown(source string, defaultFg Color, termWidth int, codex bool) []string {
 	src := []byte(source)
 	doc := md.Parser().Parse(text.NewReader(src))
-	c := &mdCtx{source: src, defaultFg: defaultFg, termWidth: termWidth}
+	c := &mdCtx{codex: codex, source: src, defaultFg: defaultFg, termWidth: termWidth}
 	c.renderChildren(doc, true)
 	return c.finishLines()
 }
@@ -47,6 +51,7 @@ func renderMarkdownDoc(source string, defaultFg Color, termWidth int) []string {
 // mdCtx accumulates rendered lines. Completed lines land in out; the line
 // currently being built lives in cur until a break flushes it.
 type mdCtx struct {
+	codex     bool
 	source    []byte
 	defaultFg Color
 	termWidth int
@@ -89,7 +94,7 @@ func (c *mdCtx) flushPending() {
 }
 
 func (c *mdCtx) sub() *mdCtx {
-	return &mdCtx{source: c.source, defaultFg: c.defaultFg, termWidth: c.termWidth}
+	return &mdCtx{codex: c.codex, source: c.source, defaultFg: c.defaultFg, termWidth: c.termWidth}
 }
 
 func (c *mdCtx) push(s string) {
@@ -143,7 +148,12 @@ func (c *mdCtx) renderChildren(n ast.Node, spaced bool) {
 func (c *mdCtx) renderBlock(n ast.Node) {
 	switch b := n.(type) {
 	case *ast.Heading:
-		c.renderInlineChildren(n, inlineStyle{bold: true, fg: ColSkill})
+		heading := inlineStyle{bold: true, fg: ColSkill}
+		if c.codex {
+			heading.fg = ColWarning
+			c.emit(strings.Repeat("#", b.Level)+" ", heading)
+		}
+		c.renderInlineChildren(n, heading)
 		c.newline()
 	case *ast.Paragraph, *ast.TextBlock:
 		c.renderInlineChildren(n, inlineStyle{fg: c.defaultFg})
@@ -182,7 +192,11 @@ func (c *mdCtx) renderList(list *ast.List, baseIndent string) {
 			markerPlain = fmt.Sprintf("%d.", num)
 			num++
 		}
-		marker := fgWrap(markerPlain, ColUser)
+		markerColor := ColUser
+		if c.codex {
+			markerColor = ColTool
+		}
+		marker := fgWrap(markerPlain, markerColor)
 		contIndent := baseIndent + strings.Repeat(" ", displayWidth(markerPlain)+1)
 
 		// Split the item's own content (rendered against the marker) from any
@@ -533,11 +547,18 @@ func (c *mdCtx) renderInline(n ast.Node, st inlineStyle) {
 		// Code spans render on the warning slot; routing through emit keeps
 		// them from coalescing with adjacent prose (different style) while
 		// still merging with neighbouring code text.
-		c.emit(collectText(v, c.source), inlineStyle{fg: ColWarning})
+		codeColor := ColWarning
+		if c.codex {
+			codeColor = ColSuccess
+		}
+		c.emit(collectText(v, c.source), inlineStyle{fg: codeColor})
 	case *ast.Emphasis:
 		st2 := st
 		if v.Level >= 2 {
 			st2.bold = true
+			if c.codex {
+				st2.fg = ColErrorBright
+			}
 		} else {
 			st2.italic = true
 		}

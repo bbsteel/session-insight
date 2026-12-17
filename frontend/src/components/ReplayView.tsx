@@ -653,8 +653,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     // Anchor expiry to the source-backed session timestamp. Starting this at
     // Date.now() makes a transcript that was already stale when opened wait a
     // second full live window before its cached progress row is redrawn.
-    const sourceUpdatedAt = session?.id === sessionId
-      ? Date.parse(session.updated_at)
+    const sourceUpdatedAt = sessionRef.current?.id === sessionId
+      ? Date.parse(sessionRef.current.updated_at)
       : Number.NaN
     let lastRevChangeAt = Number.isFinite(sourceUpdatedAt) ? sourceUpdatedAt : Date.now()
     // One-shot cleanup for the backend's "推理中…" row: that row is emitted
@@ -667,34 +667,37 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     let timer: ReturnType<typeof setTimeout>
     const tick = async () => {
       if (stopped) return
-      const rev = await fetchLiveRevision(sessionId).catch(() => null)
-      if (stopped) return
-      if (rev === null) return // unsupported → no live tail for this agent
-      if (lastRev !== null && rev !== lastRev) {
-        lastRevChangeAt = Date.now()
-        staleRowCleaned = false
-        const result = await termControlRef.current?.refreshContent().catch(() => 'unchanged' as const)
-        if (!stopped && result && result !== 'unchanged') {
-          setContentVersion(v => v + 1)
+      let retry = true
+      try {
+        const revision = await fetchLiveRevision(sessionId)
+        if (stopped) return
+        if (revision === null) {
+          retry = false
+          return
         }
-      } else if (!staleRowCleaned && Date.now() - lastRevChangeAt >= LIVE_WINDOW_MS) {
-        // TerminalPanel loads lazily. Do not consume the one-shot cleanup
-        // before its control exists, or a stale row can survive forever.
+        const changed = lastRev !== null && revision !== lastRev
+        const expired = !staleRowCleaned && Date.now() - lastRevChangeAt >= LIVE_WINDOW_MS
+        if (!changed && !expired && lastRev !== null) return
+
+        // Reconcile once after mounting too. The initial stream can predate
+        // the first revision sample. Only acknowledge a completed refresh.
         const control = termControlRef.current
-        if (control) {
-          const result = await control.refreshContent().catch(() => 'unchanged' as const)
-          if (!stopped) {
-            staleRowCleaned = true
-            if (result !== 'unchanged') setContentVersion(v => v + 1)
-          }
-        }
+        if (!control) return
+        const result = await control.refreshContent()
+        if (stopped || control !== termControlRef.current || result === 'pending') return
+        lastRev = revision
+        if (changed) lastRevChangeAt = Date.now()
+        staleRowCleaned = !changed && expired
+        if (result !== 'unchanged') setContentVersion(v => v + 1)
+      } catch {
+        // Keep the previous revision so a transient failure retries the same update.
+      } finally {
+        if (!stopped && retry) timer = setTimeout(tick, 3000)
       }
-      lastRev = rev
-      timer = setTimeout(tick, 3000)
     }
     void tick()
     return () => { stopped = true; clearTimeout(timer) }
-  }, [sessionId, viewMode, session?.id, session?.updated_at])
+  }, [sessionId, viewMode])
 
   // Content grew: refresh the turn list / header stats (and the live badge).
   useEffect(() => {
