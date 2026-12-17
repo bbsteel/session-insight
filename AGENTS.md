@@ -144,6 +144,12 @@ When the working tree already has uncommitted or local-only work on `main` that 
 - Disabling the indexer also disables source watchers, initial indexing, and periodic reconciliation for that process. It does not populate or refresh the worktree's `index.db`; lists and search therefore use whatever data is already present. The agent must account for that before choosing `SI_INDEXER_ENABLED=0`.
 - Do not add persistent mode metadata for this decision. The agent selects the switch on the startup command, for example `SI_INDEXER_ENABLED=0 ./run.sh all` for an ordinary linked worktree or `SI_INDEXER_ENABLED=1 ./run.sh all` for indexer-related development.
 
+### Refreshing the primary instance after merge
+
+- After a PR that changes functionality or runtime behavior is merged, check the orchestration environment's active-agent record and fast-forward the primary checkout to `origin/main`. Run `./run.sh all` from the primary checkout to rebuild and restart the full application on port 8080.
+- Verify the post-bind `Ready:` URL and a backend API request on port 8080 before reporting the refresh complete. Then stop and remove the merged PR's development instance and worktree using the procedure below. Report any failure to refresh the primary instance or retire the development instance.
+- For documentation, comments, repository metadata, or agent-instruction-only merges, fast-forward the primary checkout and retire the PR worktree without restarting port 8080.
+
 ### Retiring merged PR worktrees
 
 - A linked worktree used for a PR must not leave a long-running SessionInsight instance behind after that PR is merged or abandoned. Before retiring it, first check the orchestration environment's active-agent record and confirm that no agent is still working in that checkout.
