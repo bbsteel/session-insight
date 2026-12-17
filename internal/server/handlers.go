@@ -1043,6 +1043,18 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	agentType, sessionID := r.URL.Query().Get("agent_type"), r.URL.Query().Get("session_id")
+	if agentType != "" && sessionID != "" {
+		matches, err := s.DB.SearchSessionMatches(r.Context(), agentType, sessionID, q)
+		if err != nil {
+			http.Error(w, "search error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(matches)
+		return
+	}
+
 	results, err := s.DB.SearchTurns(q, 30)
 	if err != nil {
 		http.Error(w, "search error", http.StatusInternalServerError)

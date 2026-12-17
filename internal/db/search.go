@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -94,6 +95,65 @@ func (db *DB) SearchTurns(q string, limit int) ([]TurnSearchResult, error) {
 		}
 	}
 	return results, nil
+}
+
+type SessionSearchMatch struct {
+	Before string `json:"before"`
+	Match  string `json:"match"`
+	After  string `json:"after"`
+}
+
+// SearchSessionMatches returns one excerpt per occurrence in indexed transcript order.
+func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, query string) ([]SessionSearchMatch, error) {
+	matches := make([]SessionSearchMatch, 0)
+	if query == "" || len(query) > maxQueryBytes {
+		return matches, nil
+	}
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT content FROM turn_texts
+		WHERE agent_type = ? AND session_id = ? AND role != 'meta'
+		ORDER BY turn_index, id`, agentType, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	needle := strings.ToLower(query)
+	needleLength := utf8.RuneCountInString(needle)
+	for rows.Next() {
+		var content string
+		if err := rows.Scan(&content); err != nil {
+			return nil, err
+		}
+		remaining := strings.ToLower(content)
+		if !strings.Contains(remaining, needle) {
+			continue
+		}
+		characters := []rune(content)
+		consumed := 0
+		for {
+			offset := strings.Index(remaining, needle)
+			if offset < 0 {
+				break
+			}
+			start := consumed + utf8.RuneCountInString(remaining[:offset])
+			end := start + needleLength
+			left := max(0, start-searchSnippetRadius)
+			right := min(len(characters), end+searchSnippetRadius)
+			before := string(characters[left:start])
+			after := string(characters[end:right])
+			if left > 0 {
+				before = "…" + before
+			}
+			if right < len(characters) {
+				after += "…"
+			}
+			matches = append(matches, SessionSearchMatch{Before: before, Match: string(characters[start:end]), After: after})
+			consumed = end
+			remaining = remaining[offset+len(needle):]
+		}
+	}
+	return matches, rows.Err()
 }
 
 func (db *DB) searchSessionMetadata(q string, limit int) ([]TurnSearchResult, error) {

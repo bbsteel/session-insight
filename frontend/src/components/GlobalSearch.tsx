@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchIndexStatus, fetchSearch, type IndexStatus } from '../api'
+import { fetchIndexStatus, fetchSearch, fetchSessionSearchMatches, type IndexStatus, type SessionSearchMatch } from '../api'
 import type { SearchResult } from '../types'
 import AgentIcon from './AgentIcon'
 import AISettingsModal from './AISettingsModal'
@@ -9,6 +9,53 @@ import { LanguageSwitch } from './LanguageSwitch'
 import { ThemeSwitch } from './ThemeToggle'
 import { formatRelativeTime, useI18n, type Locale } from '../i18n'
 import { openOnModifiedClick, openSessionInNewTab } from '../sessionLink'
+
+function SessionSearchMatches({ result, query }: { result: SearchResult; query: string }) {
+  const { t } = useI18n()
+  const [matches, setMatches] = useState<SessionSearchMatch[] | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      fetchSessionSearchMatches(query, result, controller.signal)
+        .then(setMatches)
+        .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    }, 120)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [query, result])
+
+  return (
+    <aside
+      aria-label={t('search.sessionMatches')}
+      data-testid="search-session-matches"
+      className="absolute left-full top-full z-[var(--z-dropdown)] mt-1 flex max-h-[400px] w-[min(420px,calc(100vw-450px))] min-w-0 flex-col overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg"
+    >
+      <div className="border-b border-[var(--border-muted)] px-3 py-2 text-helper font-medium">
+        {t('search.sessionMatches')}
+        {matches !== null && <span className="ml-2 text-meta text-[var(--text-muted)]">{matches.length}</span>}
+      </div>
+      <div className="min-h-0 overflow-y-auto text-helper text-[var(--text-secondary)]">
+        {failed || matches === null || matches.length === 0 ? (
+          <div role="status" className="px-3 py-2">
+            {t(failed ? 'common.error' : matches === null ? 'search.searching' : 'search.noMatches')}
+          </div>
+        ) : (
+          <ol>
+            {matches.map((match, matchIndex) => (
+              <li key={matchIndex} className="break-words whitespace-pre-wrap border-b border-[var(--border-muted)] px-3 py-2 last:border-b-0">
+                {match.before}<mark className="rounded-sm bg-[var(--accent-blue)]/20 text-[var(--text-primary)]">{match.match}</mark>{match.after}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </aside>
+  )
+}
 
 const HISTORY_KEY = 'search-history'
 const HISTORY_LIMIT_KEY = 'search-history-limit'
@@ -231,14 +278,19 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       setLoading(false)
       return
     }
+    const controller = new AbortController()
+    setActiveIndex(-1)
     setLoading(true)
     debounceRef.current = setTimeout(() => {
-      fetchSearch(query.trim())
-        .then(data => { setResults(data); setOpen(true); setActiveIndex(-1) })
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false))
+      fetchSearch(query.trim(), controller.signal)
+        .then(data => { if (!controller.signal.aborted) { setResults(data); setOpen(true); setActiveIndex(-1) } })
+        .catch(() => { if (!controller.signal.aborted) setResults([]) })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     }, 250)
-    return () => clearTimeout(debounceRef.current)
+    return () => {
+      clearTimeout(debounceRef.current)
+      controller.abort()
+    }
   }, [query])
 
   const indexing = indexStatus?.state === 'running'
@@ -372,6 +424,8 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
     return () => document.removeEventListener('keydown', handler)
   }, [isMac])
 
+  const previewResult = !isHistoryMode && !loading ? results[activeIndex] : undefined
+
   return (
     <>
     {/* relative + sticky+1: z-index needs a position, and the session toolbar
@@ -380,7 +434,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       className="relative flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
       style={{ height: '40px', zIndex: 'calc(var(--z-sticky) + 1)' }}
     >
-      <div ref={containerRef} className="relative w-full max-w-[420px]">
+      <div ref={containerRef} className="relative w-full max-w-[420px]" onMouseLeave={() => { if (!isHistoryMode) setActiveIndex(-1) }}>
         <input
           ref={inputRef}
           type="search"
@@ -542,6 +596,13 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
               </>
             )}
           </div>
+        )}
+        {open && previewResult && (
+          <SessionSearchMatches
+            key={JSON.stringify([query.trim(), previewResult.agent_type, previewResult.session_id])}
+            result={previewResult}
+            query={query.trim()}
+          />
         )}
       </div>
       <div className="flex flex-shrink-0 items-center gap-1.5">

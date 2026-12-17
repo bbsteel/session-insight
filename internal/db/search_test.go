@@ -3,6 +3,7 @@
 package db
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -324,5 +325,33 @@ func TestPrepareFTSQuery_UTF8Truncation(t *testing.T) {
 	// Should start with " and end with "
 	if len(q) < 2 || q[0] != '"' || q[len(q)-1] != '"' {
 		t.Fatalf("prepareFTSQuery not properly quoted: %q", q)
+	}
+}
+
+func TestSearchSessionMatchesIncludesRepeatedOccurrences(t *testing.T) {
+	database := setupSearchDB(t)
+	defer database.Close()
+
+	turns := []TurnText{
+		{TurnIndex: -1, Role: "meta", Content: "搜索"},
+		{TurnIndex: 0, Role: "user", Content: "先搜索再搜索"},
+		{TurnIndex: 1, Role: "assistant", Content: "最后搜索"},
+	}
+	for _, agentType := range []string{"test", "other"} {
+		if err := database.UpsertTurns(agentType, "sess-1", turns, 500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matches, err := database.SearchSessionMatches(t.Context(), "test", "sess-1", "搜索")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SessionSearchMatch{
+		{Before: "先", Match: "搜索", After: "再搜索"},
+		{Before: "先搜索再", Match: "搜索"},
+		{Before: "最后", Match: "搜索"},
+	}
+	if !reflect.DeepEqual(matches, want) {
+		t.Fatalf("matches = %#v, want %#v", matches, want)
 	}
 }
