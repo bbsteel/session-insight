@@ -123,7 +123,7 @@ export interface TerminalControl {
   // stream into the buffer, structural changes (group counters, folds) fall
   // back to the snapshot-covered full rewrite. Pins the viewport to the
   // bottom when it was already there, or when live-follow (tail -f) is on.
-  refreshContent: () => Promise<'appended' | 'rewritten' | 'unchanged'>
+  refreshContent: () => Promise<'pending' | 'appended' | 'rewritten' | 'unchanged'>
   // In-terminal search. Matches the composed buffer, so collapsed tool groups
   // are not found until expanded. Navigation is time-sliced (does not block
   // typing/backspace on multi-10k-line buffers). All-match highlights and

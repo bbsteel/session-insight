@@ -725,7 +725,8 @@ export async function openFile(req: { path: string; cwd?: string; line?: number;
 // session's agent (frontend then skips live polling entirely).
 export async function fetchLiveRevision(id: string): Promise<number | null> {
   const res = await fetch(`/api/sessions/${id}/live-revision`)
-  if (!res.ok) return null
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(String(res.status))
   const data = await res.json() as { revision: number }
   return data.revision
 }

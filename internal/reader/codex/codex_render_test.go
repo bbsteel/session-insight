@@ -392,3 +392,20 @@ func TestCodexExecPrefixPreservedInReplay(t *testing.T) {
 		t.Fatalf("stdout = %q, want both the preserved prefix and the envelope output", stdout)
 	}
 }
+
+func TestCodexCompletionSummaryBeforeFinalAnswer(t *testing.T) {
+	const rollout = `{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"Checking"}}
+{"timestamp":"2026-06-20T01:00:50Z","type":"event_msg","payload":{"type":"agent_message","message":"## Result\n1. **Done**"}}
+{"type":"event_msg","payload":{"type":"task_complete","duration_ms":50000,"last_agent_message":"## Result\n1. **Done**"}}
+`
+	events, _, err := codexToRenderEventsDetailedReader("example.jsonl", strings.NewReader(rollout), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := render.FormatEventsOpts(events, 120, render.Options{TimestampAssistant: true})
+	summary := strings.Index(output, "Worked for 50s • ")
+	if summary < 0 || strings.Count(output, "Worked for") != 1 || strings.Index(output, "Checking") >= summary || strings.Index(output, "## Result") <= summary || strings.Count(output, "Done") != 1 {
+		t.Fatalf("unexpected completion summary: %q", output)
+	}
+}

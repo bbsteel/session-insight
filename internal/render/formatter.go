@@ -498,7 +498,17 @@ func formatEventsWithProfile(events []model.RenderEvent, cols int, opts Options,
 					}
 				}
 			}
-			if p.AssistantHeader && evt.Depth == 0 && prevDepth0Type != "TextChunk" {
+			if evt.AgentType == "codex" && evt.Depth == 0 && evt.DurationMs > 0 {
+				duration := fmtDurationShort(evt.DurationMs)
+				if evt.DurationMs >= 1000 && evt.DurationMs < 60000 {
+					duration = fmt.Sprintf("%.0fs", float64(evt.DurationMs)/1000)
+				}
+				summary := "Worked for " + duration
+				if opts.TimestampAssistant && !evt.Timestamp.IsZero() {
+					summary += " • " + evt.Timestamp.Local().Format("3:04 PM")
+				}
+				tb.WriteString(prefix + fgWrap(summary, p.Palette.Muted) + "\n")
+			} else if p.AssistantHeader && evt.Depth == 0 && prevDepth0Type != "TextChunk" {
 				if prevDepth0Type != "" {
 					tb.WriteString("\n")
 				}
@@ -635,7 +645,7 @@ func formatEventsWithProfile(events []model.RenderEvent, cols int, opts Options,
 // shifts line numbers, so cached line positions keyed on it are invalidated.
 // It also covers position-set changes (e.g. a new position kind), since
 // positions are cached under the same key.
-const FormatVersion int64 = 35
+const FormatVersion int64 = 36
 
 // toolOutcome aggregates a tool call's result(s): merged status and best
 // available duration. status "" means no result was seen (still running or
@@ -1153,7 +1163,7 @@ func writeTextChunk(p *Profile, sb *trackingBuilder, evt model.RenderEvent, pref
 		return
 	}
 
-	for _, line := range renderMarkdownDoc(text, p.Palette.Fg, termWidth) {
+	for _, line := range renderAgentMarkdown(text, p.Palette.Fg, termWidth, evt.AgentType == "codex") {
 		sb.WriteString(prefix)
 		sb.WriteString(line)
 		sb.WriteString("\n")

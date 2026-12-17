@@ -2608,9 +2608,11 @@ const snapshotTerminal = () => {
             }
           },
           refreshContent: async () => {
-            if (!hasWrittenOnce || currentCols === 0) return 'unchanged'
+            if (!hasWrittenOnce || currentCols === 0 || renderInFlight || writingContent) return 'pending'
+            const generation = renderGeneration
             const ansi = await fetchRenderANSI(sessionId, currentCols, tsKinds)
-            if (disposed || ansi === rawAnsi) return 'unchanged'
+            if (disposed || generation !== renderGeneration || writingContent) return 'pending'
+            if (ansi === rawAnsi) return 'unchanged'
             const buf = term.buffer.active
             // Pin to bottom when already there, or when live-follow is on
             // (explicit tail -f mode for active sessions).

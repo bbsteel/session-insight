@@ -427,6 +427,17 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 					})
 				}
 
+				// Completion supplies the whole turn duration after the final answer.
+				if current != nil && p.DurationMs > 0 {
+					for index := len(current.events) - 1; index >= 0; index-- {
+						answer := &current.events[index]
+						if answer.Type == "TextChunk" {
+							answer.DurationMs = p.DurationMs
+							break
+						}
+					}
+				}
+
 			case "turn_aborted":
 				turnOpen = false
 
