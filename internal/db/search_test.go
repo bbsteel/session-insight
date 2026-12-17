@@ -342,7 +342,8 @@ func TestSearchSessionMatchesIncludesRepeatedOccurrences(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	matches, err := database.SearchSessionMatches(t.Context(), "test", "sess-1", "搜索")
+	page, err := database.SearchSessionMatches(t.Context(), "test", "sess-1", "搜索", 0)
+	matches := page.Matches
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,5 +354,25 @@ func TestSearchSessionMatchesIncludesRepeatedOccurrences(t *testing.T) {
 	}
 	if !reflect.DeepEqual(matches, want) {
 		t.Fatalf("matches = %#v, want %#v", matches, want)
+	}
+}
+
+func TestSearchSessionMatchesPaginatesWithinATurn(t *testing.T) {
+	database := setupSearchDB(t)
+	defer database.Close()
+
+	content := strings.Repeat("needle ", sessionSearchPageSize+2)
+	if err := database.UpsertTurns("test", "page-session", []TurnText{
+		{TurnIndex: 0, Role: "user", Content: content},
+	}, 700); err != nil {
+		t.Fatal(err)
+	}
+	first, err := database.SearchSessionMatches(t.Context(), "test", "page-session", "needle", 0)
+	if err != nil || len(first.Matches) != sessionSearchPageSize || first.NextOffset == nil {
+		t.Fatalf("first page length = %d, next = %v, err = %v", len(first.Matches), first.NextOffset, err)
+	}
+	second, err := database.SearchSessionMatches(t.Context(), "test", "page-session", "needle", *first.NextOffset)
+	if err != nil || len(second.Matches) != 2 || second.NextOffset != nil || second.Matches[0].Occurrence != sessionSearchPageSize {
+		t.Fatalf("second page = %#v, err = %v", second, err)
 	}
 }

@@ -676,8 +676,13 @@ export interface SessionSearchMatch {
   after: string
 }
 
-export async function fetchSessionSearchMatches(query: string, result: SearchResult, signal: AbortSignal): Promise<SessionSearchMatch[]> {
-  const params = new URLSearchParams({ q: query, agent_type: result.agent_type, session_id: result.session_id })
+export interface SessionSearchPage {
+  matches: SessionSearchMatch[]
+  next_offset: number | null
+}
+
+export async function fetchSessionSearchMatches(query: string, result: SearchResult, offset: number, signal: AbortSignal): Promise<SessionSearchPage> {
+  const params = new URLSearchParams({ q: query, agent_type: result.agent_type, session_id: result.session_id, offset: String(offset) })
   const res = await fetch(`/api/search?${params}`, { signal })
   if (!res.ok) throw await responseError(res, 'search_failed')
   return res.json()

@@ -145,6 +145,7 @@ export async function findTerminalMatch(
     wrap: boolean
     rowRanges?: readonly { start: number; end: number }[]
     occurrence?: number
+    matchesContext?: (text: string, span: TerminalMatchSpan) => boolean
     linesPerSlice?: number
     isCancelled?: () => boolean
   },
@@ -169,11 +170,13 @@ export async function findTerminalMatch(
   }
 
   const matchesOnBlock = (blockRow: number, block: NonNullable<ReturnType<typeof unwrappedLineText>>): TerminalMatchPos[] => {
-    return matchSpansInLine(block.text, query, opts).map(span => {
-      const start = offsetToBufferPos(term, blockRow, block.rowOffsets, span.offset)
-      const end = offsetToBufferPos(term, blockRow, block.rowOffsets, span.offset + span.length)
-      return { ...start, length: (end.row - start.row) * cols + end.col - start.col }
-    })
+    return matchSpansInLine(block.text, query, opts)
+      .filter(span => !spec.matchesContext || spec.matchesContext(block.text, span))
+      .map(span => {
+        const start = offsetToBufferPos(term, blockRow, block.rowOffsets, span.offset)
+        const end = offsetToBufferPos(term, blockRow, block.rowOffsets, span.offset + span.length)
+        return { ...start, length: (end.row - start.row) * cols + end.col - start.col }
+      })
   }
 
   let remainingOccurrences = spec.occurrence ?? 0
@@ -184,9 +187,10 @@ export async function findTerminalMatch(
     stopBeforeRow: number | null,
   ): Promise<TerminalMatchPos | null> => {
     let rowsVisited = 0
+    let verifiedMatch: TerminalMatchPos | null = null
     for (let y = unwrappedStart(fromRow); y < length; ) {
       if (isCancelled()) return null
-      if (stopBeforeRow !== null && y >= stopBeforeRow) return null
+      if (stopBeforeRow !== null && y >= stopBeforeRow) break
       const block = unwrappedLineText(term, y)
       if (!block) {
         y++
@@ -196,7 +200,10 @@ export async function findTerminalMatch(
         for (const hit of hits) {
           if (!posAtOrAfter(hit.row, hit.col, fromRow, fromCol, inclusive)) continue
           if (spec.rowRanges && !spec.rowRanges.some(range => hit.row >= range.start && hit.row <= range.end)) continue
-          if (remainingOccurrences-- === 0) return hit
+          if (spec.matchesContext) {
+            if (verifiedMatch) return null
+            verifiedMatch = hit
+          } else if (remainingOccurrences-- === 0) return hit
         }
         y += block.rowCount
         rowsVisited += block.rowCount
@@ -206,7 +213,7 @@ export async function findTerminalMatch(
         await new Promise<void>(resolve => setTimeout(resolve, 0))
       }
     }
-    return null
+    return verifiedMatch
   }
 
   const scanBackward = async (

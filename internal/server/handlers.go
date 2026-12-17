@@ -1045,7 +1045,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	agentType, sessionID := r.URL.Query().Get("agent_type"), r.URL.Query().Get("session_id")
 	if agentType != "" && sessionID != "" {
-		matches, err := s.DB.SearchSessionMatches(r.Context(), agentType, sessionID, q)
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		matches, err := s.DB.SearchSessionMatches(r.Context(), agentType, sessionID, q, max(0, offset))
 		if err != nil {
 			http.Error(w, "search error", http.StatusInternalServerError)
 			return

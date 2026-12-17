@@ -85,7 +85,7 @@ export interface TerminalControl {
   flashSearchOccurrence: (
     query: string,
     rowRanges: readonly { start: number; end: number }[],
-    occurrence: number,
+    context: { before: string; after: string },
     isCancelled: () => boolean,
   ) => Promise<boolean>
   // Fold mapping between original render rows (what the positions API uses)

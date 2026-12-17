@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchIndexStatus, fetchSearch, fetchSessionSearchMatches, type IndexStatus, type SessionSearchMatch } from '../api'
+import { fetchIndexStatus, fetchSearch, fetchSessionSearchMatches, type IndexStatus, type SessionSearchMatch, type SessionSearchPage } from '../api'
 import type { SearchResult } from '../types'
 import AgentIcon from './AgentIcon'
 import AISettingsModal from './AISettingsModal'
@@ -16,31 +16,40 @@ function SessionSearchMatches({ result, query, onSelect }: {
   onSelect: (match: SessionSearchMatch) => void
 }) {
   const { t } = useI18n()
-  const [matches, setMatches] = useState<SessionSearchMatch[] | null>(null)
+  const [page, setPage] = useState<SessionSearchPage | null>(null)
+  const [pageOffsets, setPageOffsets] = useState([0])
+  const pageOffset = pageOffsets[pageOffsets.length - 1] ?? 0
+  const matches = page?.matches ?? null
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
     const timer = setTimeout(() => {
-      fetchSessionSearchMatches(query, result, controller.signal)
-        .then(setMatches)
+      fetchSessionSearchMatches(query, result, pageOffset, controller.signal)
+        .then(setPage)
         .catch(() => { if (!controller.signal.aborted) setFailed(true) })
     }, 120)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [query, result])
+  }, [query, result, pageOffset])
+
+  const movePage = (offsets: number[]) => {
+    setPage(null)
+    setFailed(false)
+    setPageOffsets(offsets)
+  }
 
   return (
     <aside
       aria-label={t('search.sessionMatches')}
       data-testid="search-session-matches"
-      className="absolute left-full top-full z-[var(--z-dropdown)] mt-1 flex max-h-[400px] w-[min(420px,calc(100vw-450px))] min-w-0 flex-col overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg"
+      className="absolute left-full top-full z-[var(--z-dropdown)] mt-1 flex max-h-[400px] w-[min(420px,calc(100cqw-100%-12px))] min-w-0 flex-col overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg"
     >
       <div className="border-b border-[var(--border-muted)] px-3 py-2 text-helper font-medium">
         {t('search.sessionMatches')}
-        {matches !== null && <span className="ml-2 text-meta text-[var(--text-muted)]">{matches.length}</span>}
+        {matches !== null && matches.length > 0 && <span className="ml-2 text-meta text-[var(--text-muted)]">{pageOffset + 1}–{pageOffset + matches.length}</span>}
       </div>
       <div className="min-h-0 overflow-y-auto text-helper text-[var(--text-secondary)]">
         {failed || matches === null || matches.length === 0 ? (
@@ -52,13 +61,25 @@ function SessionSearchMatches({ result, query, onSelect }: {
             {matches.map((match, matchIndex) => (
               <li key={matchIndex} className="border-b border-[var(--border-muted)] last:border-b-0">
                 <button type="button" onClick={() => onSelect(match)} className="block w-full break-words whitespace-pre-wrap px-3 py-2 text-left hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)]">
-                {match.before}<mark className="rounded-sm bg-[var(--accent-blue)]/20 text-[var(--text-primary)]">{match.match}</mark>{match.after}
+                  {match.before}<mark className="rounded-sm bg-[var(--accent-blue)]/20 text-[var(--text-primary)]">{match.match}</mark>{match.after}
                 </button>
               </li>
             ))}
           </ol>
         )}
       </div>
+      {(pageOffsets.length > 1 || page?.next_offset != null) && (
+        <div className="flex justify-between gap-2 border-t border-[var(--border-muted)] px-3 py-2 text-helper">
+          <button type="button" disabled={pageOffsets.length === 1} onClick={() => movePage(pageOffsets.slice(0, -1))}>
+            {t('common.previous')}
+          </button>
+          <button type="button" disabled={page?.next_offset == null} onClick={() => {
+            if (page?.next_offset != null) movePage([...pageOffsets, page.next_offset])
+          }}>
+            {t('common.next')}
+          </button>
+        </div>
+      )}
     </aside>
   )
 }
@@ -443,10 +464,10 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
     {/* relative + sticky+1: z-index needs a position, and the session toolbar
         is a later sibling at --z-sticky, so the same token covers this overflow. */}
     <header
-      className="relative flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
+      className="relative [container-type:inline-size] flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
       style={{ height: '40px', zIndex: 'calc(var(--z-sticky) + 1)' }}
     >
-      <div ref={containerRef} className="relative w-full max-w-[420px]" onMouseLeave={() => { if (!isHistoryMode) setActiveIndex(-1) }}>
+      <div ref={containerRef} className="relative w-full max-w-[min(420px,55cqw)]" onMouseLeave={() => { if (!isHistoryMode) setActiveIndex(-1) }}>
         <input
           ref={inputRef}
           type="search"

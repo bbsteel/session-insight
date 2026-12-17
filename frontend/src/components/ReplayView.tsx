@@ -1522,6 +1522,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   }, [])
 
   const completedSearchTarget = useRef<Props['searchTarget']>(null)
+  const [approximateSearchTarget, setApproximateSearchTarget] = useState<Props['searchTarget']>(null)
 
   // Global-search results carry the original query. Once the new terminal is
   // ready, locate that exact text in xterm and flash the matched buffer row.
@@ -1564,11 +1565,14 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               end: ctrl.toDisplayLine(range.end),
             }))
             searching = true
-            const found = await ctrl.flashSearchOccurrence(query, rowRanges, match.occurrence, () => cancelled)
+            const found = await ctrl.flashSearchOccurrence(query, rowRanges, match, () => cancelled)
             searching = false
             if (cancelled) return
             if (found || attempts >= 30 || rowRanges.length === 0) {
-              if (!found) ctrl.jumpToPosition(anchor.line_start)
+              if (!found) {
+                ctrl.jumpToPosition(anchor.line_start)
+                setApproximateSearchTarget(searchTarget)
+              }
               completedSearchTarget.current = searchTarget
               window.clearInterval(timer)
               return
@@ -1585,7 +1589,13 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
           window.clearInterval(timer)
         }
       }
-      if (attempts >= 30) window.clearInterval(timer)
+      if (attempts >= 30) {
+        if (match) {
+          setApproximateSearchTarget(searchTarget)
+          completedSearchTarget.current = searchTarget
+        }
+        window.clearInterval(timer)
+      }
     }, 100)
     return () => {
       cancelled = true
@@ -1982,6 +1992,11 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   return (
     <main className="flex-1 flex flex-col min-w-[360px] overflow-hidden relative">
       <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      {searchTarget && approximateSearchTarget === searchTarget && (
+        <p role="status" className="px-3 py-1 text-helper text-[var(--text-muted)]">
+          {t('search.exactMatchUnavailable')}
+        </p>
+      )}
       <header className="relative flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center px-3" style={{ height: '40px', zIndex: 'var(--z-sticky)' }} data-testid="session-toolbar">
         <div className="flex items-center gap-2">
           <OverviewButton onHome={onHome} />

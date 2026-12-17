@@ -106,18 +106,26 @@ type SessionSearchMatch struct {
 	After      string `json:"after"`
 }
 
-// SearchSessionMatches returns one excerpt per occurrence in indexed transcript order.
-func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, query string) ([]SessionSearchMatch, error) {
-	matches := make([]SessionSearchMatch, 0)
+const sessionSearchPageSize = 50
+
+type SessionSearchPage struct {
+	Matches    []SessionSearchMatch `json:"matches"`
+	NextOffset *int                 `json:"next_offset"`
+}
+
+// SearchSessionMatches returns a page of excerpts in indexed transcript order.
+func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, query string, matchOffset int) (SessionSearchPage, error) {
+	page := SessionSearchPage{Matches: make([]SessionSearchMatch, 0, sessionSearchPageSize)}
+	skipped := 0
 	if query == "" || len(query) > maxQueryBytes {
-		return matches, nil
+		return page, nil
 	}
 	rows, err := db.conn.QueryContext(ctx, `
 		SELECT turn_index, role, content FROM turn_texts
 		WHERE agent_type = ? AND session_id = ? AND role != 'meta'
 		ORDER BY turn_index, id`, agentType, sessionID)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
 	defer rows.Close()
 
@@ -127,7 +135,7 @@ func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, qu
 		var turnIndex int
 		var role, content string
 		if err := rows.Scan(&turnIndex, &role, &content); err != nil {
-			return nil, err
+			return page, err
 		}
 		remaining := strings.ToLower(content)
 		if !strings.Contains(remaining, needle) {
@@ -142,6 +150,17 @@ func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, qu
 			}
 			start := consumed + utf8.RuneCountInString(remaining[:offset])
 			end := start + needleLength
+			consumed = end
+			remaining = remaining[offset+len(needle):]
+			if skipped < matchOffset {
+				skipped++
+				continue
+			}
+			if len(page.Matches) == sessionSearchPageSize {
+				nextOffset := matchOffset + sessionSearchPageSize
+				page.NextOffset = &nextOffset
+				return page, nil
+			}
 			left := max(0, start-searchSnippetRadius)
 			right := min(len(characters), end+searchSnippetRadius)
 			before := string(characters[left:start])
@@ -152,12 +171,10 @@ func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, qu
 			if right < len(characters) {
 				after += "…"
 			}
-			matches = append(matches, SessionSearchMatch{TurnIndex: turnIndex, Role: role, Occurrence: occurrence, Before: before, Match: string(characters[start:end]), After: after})
-			consumed = end
-			remaining = remaining[offset+len(needle):]
+			page.Matches = append(page.Matches, SessionSearchMatch{TurnIndex: turnIndex, Role: role, Occurrence: occurrence, Before: before, Match: string(characters[start:end]), After: after})
 		}
 	}
-	return matches, rows.Err()
+	return page, rows.Err()
 }
 
 func (db *DB) searchSessionMetadata(q string, limit int) ([]TurnSearchResult, error) {
