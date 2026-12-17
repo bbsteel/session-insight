@@ -660,9 +660,30 @@ export async function fetchPositions(
   return { status: 'ready', data }
 }
 
-export async function fetchSearch(q: string): Promise<SearchResult[]> {
+export async function fetchSearch(q: string, signal?: AbortSignal): Promise<SearchResult[]> {
   const params = new URLSearchParams({ q })
-  const res = await fetch(`/api/search?${params}`)
+  const res = await fetch(`/api/search?${params}`, { signal })
+  if (!res.ok) throw await responseError(res, 'search_failed')
+  return res.json()
+}
+
+export interface SessionSearchMatch {
+  turn_index: number
+  role: string
+  occurrence: number
+  before: string
+  match: string
+  after: string
+}
+
+export interface SessionSearchPage {
+  matches: SessionSearchMatch[]
+  next_offset: number | null
+}
+
+export async function fetchSessionSearchMatches(query: string, result: SearchResult, offset: number, signal: AbortSignal): Promise<SessionSearchPage> {
+  const params = new URLSearchParams({ q: query, agent_type: result.agent_type, session_id: result.session_id, offset: String(offset) })
+  const res = await fetch(`/api/search?${params}`, { signal })
   if (!res.ok) throw await responseError(res, 'search_failed')
   return res.json()
 }

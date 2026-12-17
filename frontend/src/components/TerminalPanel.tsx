@@ -2492,6 +2492,53 @@ const snapshotTerminal = () => {
               return false
             }
           },
+          flashSearchOccurrence: async (query, rowRanges, context, isCancelled) => {
+            if (!hasWrittenOnce || writingContent || rowRanges.length === 0) return false
+            const originalGeneration = repaintGeneration
+            const originalCols = term.cols
+            const originalBufferLength = term.buffer.active.length
+            const searchIsCancelled = () => disposed || isCancelled() || writingContent
+              || repaintGeneration !== originalGeneration || term.cols !== originalCols
+              || term.buffer.active.length !== originalBufferLength
+            // Compare nearby source text on the same line. Terminal headers,
+            // prefixes and neighboring source lines can differ from the index.
+            const beforeLines = context.before.replace(/^…/, '').toLowerCase().split('\n')
+            const before = beforeLines[beforeLines.length - 1]!
+            const after = context.after.replace(/…$/, '').split('\n')[0]!.toLowerCase()
+            const hasContext = Boolean(before.trim() || after.trim())
+            const match = await findTerminalMatch(term, query, {
+              caseSensitive: false, wholeWord: false, regex: false,
+            }, {
+              direction: 'next',
+              startRow: rowRanges[0]!.start,
+              startCol: 0,
+              inclusive: true,
+              wrap: false,
+              rowRanges,
+              matchesContext: (text, span) => {
+                if (!hasContext) return text.trim().toLowerCase() === query.toLowerCase()
+                const end = span.offset + span.length
+                return text.slice(0, span.offset).toLowerCase().endsWith(before)
+                  && text.slice(end).toLowerCase().startsWith(after)
+              },
+              isCancelled: searchIsCancelled,
+            })
+            if (!match || searchIsCancelled()) return false
+            searchNavGen++
+            openAtTop = false
+            term.select(match.col, match.row, Math.max(1, match.length))
+            if (searchResultsCb && lastSearchQuery) {
+              cancelSearchChrome()
+              searchIndexHint = null
+              const countKey = countKeyOf(lastSearchQuery, lastSearchOpts)
+              lastCountKey = countKey
+              void runCountPass(lastSearchQuery, lastSearchOpts, searchChromeGen, countKey)
+            }
+            term.scrollToLine(Math.max(0, match.row - Math.floor(term.rows / 2)))
+            forceViewportRepaint('search-select', { soft: true })
+            flashLines(match.row, 1)
+            return true
+          },
           toDisplayLine,
           logicalToDisplayLine,
           toOriginalLine,

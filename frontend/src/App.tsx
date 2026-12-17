@@ -8,7 +8,7 @@ import SnippetPage from './components/SnippetPage'
 import { PanelLeftOpenIcon } from './components/icons'
 import type { BookmarkChange } from './bookmarkState'
 import { useI18n } from './i18n'
-import { emptyHomeQuery, type HomeQuery } from './api'
+import { emptyHomeQuery, type HomeQuery, type SessionSearchMatch } from './api'
 import { parseSessionRoute } from './sessionLink'
 
 const SIDEBAR_HIDDEN_KEY = 'si-sidebar-hidden'
@@ -83,7 +83,8 @@ export default function App() {
   const [sidebarFocusTarget, setSidebarFocusTarget] = useState<{ id: string; agentType: string } | null>(
     sessionRoute ? { id: sessionRoute.id, agentType: sessionRoute.agentType } : null,
   )
-  const [searchTarget, setSearchTarget] = useState<{ sessionId: string; agentType: string; query: string } | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchTarget, setSearchTarget] = useState<{ sessionId: string; agentType: string; query: string; match?: SessionSearchMatch } | null>(null)
   // Root ancestor of a subagent session opened from global search: ReplayView
   // shows the child transcript but offers a back-to-parent breadcrumb.
   const [searchRootRef, setSearchRootRef] = useState<{ sessionId: string; childAgentType: string; root: { id: string; agentType: string; name: string } } | null>(null)
@@ -126,14 +127,14 @@ export default function App() {
     }
   }
 
-  const selectSession = (id: string, agentType?: string, focusSidebar = false, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }) => {
+  const selectSession = (id: string, agentType?: string, focusSidebar = false, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => {
     setSelectedId(id)
     setSelectedAgentType(agentType ?? null)
     // The sidebar lists root sessions only: a subagent hit lands on its root
     // ancestor (rootRef), everything else lands on itself.
     const landing = rootRef && agentType ? { id: rootRef.id, agentType: rootRef.agentType } : { id, agentType: agentType ?? '' }
     setSidebarFocusTarget(focusSidebar && agentType ? landing : null)
-    setSearchTarget(focusSidebar && agentType && searchQuery ? { sessionId: id, agentType, query: searchQuery } : null)
+    setSearchTarget(focusSidebar && agentType && searchQuery ? { sessionId: id, agentType, query: searchQuery, match } : null)
     setSearchRootRef(focusSidebar && rootRef && agentType ? { sessionId: id, childAgentType: agentType, root: rootRef } : null)
     if (focusSidebar) persistSidebarHidden(false)
   }
@@ -189,6 +190,8 @@ export default function App() {
             searchTarget={searchTarget}
             searchRootRef={searchRootRef}
             onSelect={selectSession}
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
             onHome={showHome}
             onOpenCodingQuotas={() => setShowCodingQuotas(true)}
             bookmarkChange={bookmarkChange}
@@ -198,6 +201,8 @@ export default function App() {
           <HomeDashboard
             query={homeQuery}
             onQueryChange={setHomeQuery}
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
             onSelect={selectSession}
             onOpenCodingQuotas={() => setShowCodingQuotas(true)}
           />

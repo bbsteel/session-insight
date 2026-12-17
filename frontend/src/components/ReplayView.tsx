@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState, useRef, useMemo, startTransition } from 'react'
-import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged } from '../api'
+import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged, type SessionSearchMatch } from '../api'
 import { DEFAULT_FILE_OPEN_EXTS, extractPathMatches, extractPathsAt, parseExtList, type PathMatch } from '../filePathDetection'
 import { extractTerminalUrlMatches, type TerminalUrlMatch } from '../terminalUrlDetection'
 import type { AgentInfo, EditCall, PositionsResponse, SessionDetail } from '../types'
@@ -100,8 +100,10 @@ function writeCollabDockPrefs(mode: CollabDockMode, height: number, autoFit: boo
 const COLLAB_TERMINAL_CODES = new Set(['session_not_found', 'collaboration_not_indexed', 'collaboration_unsupported'])
 
 interface Props {
+  searchQuery: string
+  onSearchQueryChange: (query: string) => void
   sessionId: string | null
-  searchTarget?: { sessionId: string; agentType: string; query: string } | null
+  searchTarget?: { sessionId: string; agentType: string; query: string; match?: SessionSearchMatch } | null
   // Root ancestor of a subagent session opened from global search: drives the
   // same back-to-parent breadcrumb as dock navigation.
   searchRootRef?: { sessionId: string; childAgentType: string; root: { id: string; agentType: string; name: string } } | null
@@ -145,7 +147,7 @@ function OverviewButton({ onHome }: { onHome?: () => void }) {
   )
 }
 
-export default function ReplayView({ sessionId, searchTarget, searchRootRef, onSelect, onHome, onOpenCodingQuotas, bookmarkChange, onBookmarkChange }: Props) {
+export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange, searchTarget, searchRootRef, onSelect, onHome, onOpenCodingQuotas, bookmarkChange, onBookmarkChange }: Props) {
   const { locale, t } = useI18n()
   const [session, setSession] = useState<SessionDetail | null>(null)
   const [capPanelOpen, setCapPanelOpen] = useState(false)
@@ -1519,25 +1521,87 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
     setViewMode('terminal')
   }, [])
 
+  const completedSearchTarget = useRef<Props['searchTarget']>(null)
+  const [approximateSearchTarget, setApproximateSearchTarget] = useState<Props['searchTarget']>(null)
+
   // Global-search results carry the original query. Once the new terminal is
   // ready, locate that exact text in xterm and flash the matched buffer row.
   useEffect(() => {
-    if (!searchTarget || searchTarget.sessionId !== sessionId) return
+    if (!searchTarget || searchTarget.sessionId !== sessionId || completedSearchTarget.current === searchTarget) return
     setViewMode('terminal')
+    const { query, match } = searchTarget
     let attempts = 0
-    const timer = window.setInterval(() => {
+    let cancelled = false
+    let searching = false
+    const timer = window.setInterval(async () => {
+      if (searching) return
       attempts++
       const ctrl = termControlRef.current
-      if (attempts === 5 && ctrl) {
-        const rollbackKeys = folds.filter(f => f.level === 'rollback').map(f => f.key)
-        if (rollbackKeys.length > 0) ctrl.setFoldsCollapsed(rollbackKeys, false)
+      if (match && ctrl && positionsData?.session_id === sessionId && positionsData.agent_type === searchTarget.agentType) {
+        const turnPositions = positionsData.positions.filter(position => position.turn_index === match.turn_index)
+        const turnPosition = turnPositions.find(position => position.kind === 'turn')
+        const rolePositions = turnPositions.filter(position => position.kind === match.role)
+          .sort((first, second) => first.line_start - second.line_start)
+        const anchor = rolePositions[0] ?? turnPosition
+        if (anchor) {
+          const displayRanges = rolePositions.map(position => {
+            // Assistant positions have a start only. The next transcript block
+            // bounds the reply without including matches from tools or later turns.
+            const nextBlockStart = positionsData.positions.reduce((nextStart, candidate) => {
+              if (candidate.line_start <= position.line_start || !['turn', 'user', 'assistant', 'tool', 'error'].includes(candidate.kind)) return nextStart
+              return Math.min(nextStart, candidate.line_start)
+            }, positionsData.total_lines)
+            return { start: position.line_start, end: position.line_end ?? Math.max(position.line_start, nextBlockStart - 1) }
+          })
+          const collapsedKeys = new Set(ctrl.getCollapsedFoldKeys())
+          const targetFolds = folds.filter(fold => collapsedKeys.has(fold.key)
+            && (displayRanges.length > 0 ? displayRanges : [{ start: anchor.line_start, end: anchor.line_start }])
+              .some(range => range.start < fold.displayEnd && range.end >= fold.displayStart))
+          if (targetFolds.length > 0) {
+            ctrl.setFoldsCollapsed(targetFolds.map(fold => fold.key), false)
+          } else {
+            const rowRanges = displayRanges.map(range => ({
+              start: ctrl.toDisplayLine(range.start),
+              end: ctrl.toDisplayLine(range.end),
+            }))
+            searching = true
+            const found = await ctrl.flashSearchOccurrence(query, rowRanges, match, () => cancelled)
+            searching = false
+            if (cancelled) return
+            if (found || attempts >= 30 || rowRanges.length === 0) {
+              if (!found) {
+                ctrl.jumpToPosition(anchor.line_start)
+                setApproximateSearchTarget(searchTarget)
+              }
+              completedSearchTarget.current = searchTarget
+              window.clearInterval(timer)
+              return
+            }
+          }
+        }
+      } else if (!match && ctrl) {
+        if (attempts === 5) {
+          const rollbackKeys = folds.filter(fold => fold.level === 'rollback').map(fold => fold.key)
+          if (rollbackKeys.length > 0) ctrl.setFoldsCollapsed(rollbackKeys, false)
+        }
+        if (ctrl.flashSearchMatch(query)) {
+          completedSearchTarget.current = searchTarget
+          window.clearInterval(timer)
+        }
       }
-      if (ctrl?.flashSearchMatch(searchTarget.query) || attempts >= 30) {
+      if (attempts >= 30) {
+        if (match) {
+          setApproximateSearchTarget(searchTarget)
+          completedSearchTarget.current = searchTarget
+        }
         window.clearInterval(timer)
       }
     }, 100)
-    return () => window.clearInterval(timer)
-  }, [searchTarget, sessionId, folds])
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [searchTarget, sessionId, folds, positionsData])
 
   // 面板点击跳转:优先逻辑行(折叠 badge 不会让它漂移),旧缓存回退显示行。
   // 工具面板和交互消息面板共用同一套动效。
@@ -1723,7 +1787,7 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
 
   if (!sessionId) return (
     <main className="flex-1 flex flex-col min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
       <div className="flex-1 flex items-center justify-center">
         <div className="text-center px-6">
           <div className="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--bg-inset)] text-nav text-[var(--text-muted)]">SI</div>
@@ -1736,7 +1800,7 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
 
   if (loading) return (
     <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
       <div className="p-4 space-y-3">{Array.from({ length: 3 }).map((_, i) => (
         <div key={i} className="rounded-lg border border-[var(--border-muted)] bg-[var(--bg-surface)] p-3">
           <div className="h-5 w-44 bg-[var(--bg-surface-hover)] rounded-sm animate-pulse" />
@@ -1758,7 +1822,7 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
       : ''
     return (
       <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)] flex flex-col">
-        <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+        <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
         {session && (
           <header className="flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3" style={{ height: '40px' }}>
             <OverviewButton onHome={onHome} />
@@ -1927,7 +1991,12 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
 
   return (
     <main className="flex-1 flex flex-col min-w-[360px] overflow-hidden relative">
-      <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      {searchTarget && approximateSearchTarget === searchTarget && (
+        <p role="status" className="px-3 py-1 text-helper text-[var(--text-muted)]">
+          {t('search.exactMatchUnavailable')}
+        </p>
+      )}
       <header className="relative flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center px-3" style={{ height: '40px', zIndex: 'var(--z-sticky)' }} data-testid="session-toolbar">
         <div className="flex items-center gap-2">
           <OverviewButton onHome={onHome} />

@@ -39,6 +39,18 @@ assert.deepEqual(await countTerminalMatches(terminal, '14704', plain), { index: 
 assert.deepEqual(await findTerminalMatch(terminal, '中文1', plain, searchFromTop), {
   row: 0, col: 8, length: 6,
 })
+terminal.reset()
+await new Promise(resolve => terminal.write('hit\r\nhit\r\nhit hit\r\nhit', resolve))
+assert.deepEqual(await findTerminalMatch(terminal, 'hit', plain, {
+  ...searchFromTop,
+  rowRanges: [{ start: 2, end: 2 }],
+  occurrence: 1,
+}), { row: 2, col: 4, length: 3 })
+assert.equal(await findTerminalMatch(terminal, 'hit', plain, {
+  ...searchFromTop,
+  rowRanges: [{ start: 2, end: 2 }],
+  occurrence: 2,
+}), null)
 terminal.dispose()
 
 console.log('terminal search count unit tests passed')

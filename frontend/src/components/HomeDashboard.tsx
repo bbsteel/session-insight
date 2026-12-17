@@ -24,6 +24,8 @@ import HomeTelemetryRail from './home/HomeTelemetryRail'
 import HomeTimeRangeControl from './home/HomeTimeRangeControl'
 
 interface HomeDashboardProps {
+  searchQuery: string
+  onSearchQueryChange: (query: string) => void
   query: HomeQuery
   onQueryChange: (query: HomeQuery) => void
   onSelect?: (sessionId: string, agentType?: string) => void
@@ -33,6 +35,8 @@ interface HomeDashboardProps {
 export default function HomeDashboard({
   query,
   onQueryChange,
+  searchQuery,
+  onSearchQueryChange,
   onSelect,
   onOpenCodingQuotas,
 }: HomeDashboardProps) {
@@ -124,7 +128,7 @@ export default function HomeDashboard({
       className="flex min-w-[360px] flex-1 flex-col bg-[var(--bg-primary)]"
       data-testid="session-home"
     >
-      <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="w-full space-y-4 px-5 py-5 xl:px-6">

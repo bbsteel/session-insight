@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -94,6 +95,86 @@ func (db *DB) SearchTurns(q string, limit int) ([]TurnSearchResult, error) {
 		}
 	}
 	return results, nil
+}
+
+type SessionSearchMatch struct {
+	TurnIndex  int    `json:"turn_index"`
+	Role       string `json:"role"`
+	Occurrence int    `json:"occurrence"`
+	Before     string `json:"before"`
+	Match      string `json:"match"`
+	After      string `json:"after"`
+}
+
+const sessionSearchPageSize = 50
+
+type SessionSearchPage struct {
+	Matches    []SessionSearchMatch `json:"matches"`
+	NextOffset *int                 `json:"next_offset"`
+}
+
+// SearchSessionMatches returns a page of excerpts in indexed transcript order.
+func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, query string, matchOffset int) (SessionSearchPage, error) {
+	page := SessionSearchPage{Matches: make([]SessionSearchMatch, 0, sessionSearchPageSize)}
+	skipped := 0
+	if query == "" || len(query) > maxQueryBytes {
+		return page, nil
+	}
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT turn_index, role, content FROM turn_texts
+		WHERE agent_type = ? AND session_id = ? AND role != 'meta'
+		ORDER BY turn_index, id`, agentType, sessionID)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+
+	needle := strings.ToLower(query)
+	needleLength := utf8.RuneCountInString(needle)
+	for rows.Next() {
+		var turnIndex int
+		var role, content string
+		if err := rows.Scan(&turnIndex, &role, &content); err != nil {
+			return page, err
+		}
+		remaining := strings.ToLower(content)
+		if !strings.Contains(remaining, needle) {
+			continue
+		}
+		characters := []rune(content)
+		consumed := 0
+		for occurrence := 0; ; occurrence++ {
+			offset := strings.Index(remaining, needle)
+			if offset < 0 {
+				break
+			}
+			start := consumed + utf8.RuneCountInString(remaining[:offset])
+			end := start + needleLength
+			consumed = end
+			remaining = remaining[offset+len(needle):]
+			if skipped < matchOffset {
+				skipped++
+				continue
+			}
+			if len(page.Matches) == sessionSearchPageSize {
+				nextOffset := matchOffset + sessionSearchPageSize
+				page.NextOffset = &nextOffset
+				return page, nil
+			}
+			left := max(0, start-searchSnippetRadius)
+			right := min(len(characters), end+searchSnippetRadius)
+			before := string(characters[left:start])
+			after := string(characters[end:right])
+			if left > 0 {
+				before = "…" + before
+			}
+			if right < len(characters) {
+				after += "…"
+			}
+			page.Matches = append(page.Matches, SessionSearchMatch{TurnIndex: turnIndex, Role: role, Occurrence: occurrence, Before: before, Match: string(characters[start:end]), After: after})
+		}
+	}
+	return page, rows.Err()
 }
 
 func (db *DB) searchSessionMetadata(q string, limit int) ([]TurnSearchResult, error) {
