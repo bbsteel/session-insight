@@ -24,19 +24,27 @@ function isWholeWord(line: string, index: number, len: number): boolean {
   return beforeOk && afterOk
 }
 
-/** Text of an unwrapped line including continuation wrap rows; null if row is a wrap tail. */
-export function unwrappedLineText(term: Terminal, row: number): { text: string; rowCount: number } | null {
-  const first = term.buffer.active.getLine(row)
-  if (!first || first.isWrapped) return null
-  let text = first.translateToString(true)
-  let rowCount = 1
+/** Text and string offsets of the physical rows in a logical line. */
+function unwrappedLineText(term: Terminal, row: number) {
+  let line = term.buffer.active.getLine(row)
+  if (!line || line.isWrapped) return null
+  let text = ''
+  const rowOffsets: number[] = []
   for (;;) {
-    const next = term.buffer.active.getLine(row + rowCount)
-    if (!next?.isWrapped) break
-    text += next.translateToString(true)
-    rowCount++
+    rowOffsets.push(text.length)
+    const next = term.buffer.active.getLine(row + rowOffsets.length)
+    if (!next?.isWrapped) {
+      text += line.translateToString(true)
+      break
+    }
+    // xterm leaves an empty final cell when a wide glyph wraps early.
+    const lastCell = line.getCell(line.length - 1)
+    const hasWrapPadding = lastCell?.getCode() === 0
+      && lastCell.getWidth() === 1 && next.getCell(0)?.getWidth() === 2
+    text += line.translateToString(false, 0, line.length - Number(hasWrapPadding))
+    line = next
   }
-  return { text, rowCount }
+  return { text, rowOffsets, rowCount: rowOffsets.length }
 }
 
 export interface TerminalMatchSpan {
@@ -158,10 +166,11 @@ export async function findTerminalMatch(
     return y
   }
 
-  const matchesOnBlock = (blockRow: number, text: string): TerminalMatchPos[] => {
-    return matchSpansInLine(text, query, opts).map(span => {
-      const pos = offsetToBufferPos(blockRow, span.offset, cols)
-      return { row: pos.row, col: pos.col, length: span.length }
+  const matchesOnBlock = (blockRow: number, block: NonNullable<ReturnType<typeof unwrappedLineText>>): TerminalMatchPos[] => {
+    return matchSpansInLine(block.text, query, opts).map(span => {
+      const start = offsetToBufferPos(term, blockRow, block.rowOffsets, span.offset)
+      const end = offsetToBufferPos(term, blockRow, block.rowOffsets, span.offset + span.length)
+      return { ...start, length: (end.row - start.row) * cols + end.col - start.col }
     })
   }
 
@@ -180,7 +189,7 @@ export async function findTerminalMatch(
         y++
         rowsVisited++
       } else {
-        const hits = matchesOnBlock(y, block.text)
+        const hits = matchesOnBlock(y, block)
         const hit = hits.find(m => posAtOrAfter(m.row, m.col, fromRow, fromCol, inclusive))
         if (hit) return hit
         y += block.rowCount
@@ -209,7 +218,7 @@ export async function findTerminalMatch(
         y--
         rowsVisited++
       } else {
-        const hits = matchesOnBlock(y, block.text)
+        const hits = matchesOnBlock(y, block)
         for (let i = hits.length - 1; i >= 0; i--) {
           const hit = hits[i]!
           if (posAtOrBefore(hit.row, hit.col, fromRow, fromCol, inclusive)) return hit
@@ -235,17 +244,21 @@ export async function findTerminalMatch(
   return scanBackward(length - 1, cols, true, unwrappedStart(startRow))
 }
 
-/**
- * Map a string offset in an unwrapped line to a buffer (row, col). Wide chars
- * are approximated as one cell — good enough for selection index matching.
- */
-export function offsetToBufferPos(
-  startRow: number,
-  offset: number,
-  cols: number,
-): { row: number; col: number } {
-  const row = startRow + Math.floor(offset / cols)
-  const col = offset % cols
+/** Convert a UTF-16 offset to xterm cells, including wide and combined glyphs. */
+function offsetToBufferPos(term: Terminal, startRow: number, rowOffsets: number[], offset: number) {
+  let rowIndex = 0
+  while (rowIndex + 1 < rowOffsets.length && rowOffsets[rowIndex + 1]! <= offset) rowIndex++
+  const row = startRow + rowIndex
+  const line = term.buffer.active.getLine(row)!
+  const rowOffset = offset - rowOffsets[rowIndex]!
+  let textLength = 0
+  let col = 0
+  const reusableCell = line.getCell(0)
+  while (col < line.length && textLength < rowOffset) {
+    const cell = line.getCell(col, reusableCell)!
+    textLength += cell.getChars().length || 1
+    col += Math.max(1, cell.getWidth())
+  }
   return { row, col }
 }
 
@@ -267,7 +280,6 @@ export async function countTerminalMatches(
   const maxCount = options.maxCount ?? 9999
   const linesPerSlice = options.linesPerSlice ?? 300
   const isCancelled = options.isCancelled ?? (() => false)
-  const cols = Math.max(1, term.cols)
   const length = term.buffer.active.length
   const sel = term.getSelectionPosition()
   let count = 0
@@ -289,22 +301,9 @@ export async function countTerminalMatches(
       }
       const offsets = matchOffsetsInLine(block.text, query, opts)
       for (const off of offsets) {
-        const pos = offsetToBufferPos(y, off, cols)
         if (sel && index < 0) {
-          if (pos.row === sel.start.y && pos.col === sel.start.x) {
-            index = count
-          } else if (
-            pos.row < sel.start.y
-            || (pos.row === sel.start.y && pos.col < sel.start.x)
-          ) {
-            // still before selection
-          } else if (
-            pos.row === sel.start.y
-            && Math.abs(pos.col - sel.start.x) <= Math.max(1, query.length)
-          ) {
-            // near selection on same row (wide-char / wrap mapping drift)
-            index = count
-          }
+          const pos = offsetToBufferPos(term, y, block.rowOffsets, off)
+          if (pos.row === sel.start.y && pos.col === sel.start.x) index = count
         }
         count++
         if (count >= maxCount) {
