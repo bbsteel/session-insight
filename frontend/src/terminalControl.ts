@@ -82,6 +82,12 @@ export interface TerminalControl {
   // Find the first matching terminal row and flash it after a global search
   // opens a session. Returns false while the terminal content is not ready.
   flashSearchMatch: (query: string) => boolean
+  flashSearchOccurrence: (
+    query: string,
+    rowRanges: readonly { start: number; end: number }[],
+    occurrence: number,
+    isCancelled: () => boolean,
+  ) => Promise<boolean>
   // Fold mapping between original render rows (what the positions API uses)
   // and current buffer rows (after collapsed tool groups are hidden).
   // Identity when nothing is collapsed.

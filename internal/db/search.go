@@ -98,9 +98,12 @@ func (db *DB) SearchTurns(q string, limit int) ([]TurnSearchResult, error) {
 }
 
 type SessionSearchMatch struct {
-	Before string `json:"before"`
-	Match  string `json:"match"`
-	After  string `json:"after"`
+	TurnIndex  int    `json:"turn_index"`
+	Role       string `json:"role"`
+	Occurrence int    `json:"occurrence"`
+	Before     string `json:"before"`
+	Match      string `json:"match"`
+	After      string `json:"after"`
 }
 
 // SearchSessionMatches returns one excerpt per occurrence in indexed transcript order.
@@ -110,7 +113,7 @@ func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, qu
 		return matches, nil
 	}
 	rows, err := db.conn.QueryContext(ctx, `
-		SELECT content FROM turn_texts
+		SELECT turn_index, role, content FROM turn_texts
 		WHERE agent_type = ? AND session_id = ? AND role != 'meta'
 		ORDER BY turn_index, id`, agentType, sessionID)
 	if err != nil {
@@ -121,8 +124,9 @@ func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, qu
 	needle := strings.ToLower(query)
 	needleLength := utf8.RuneCountInString(needle)
 	for rows.Next() {
-		var content string
-		if err := rows.Scan(&content); err != nil {
+		var turnIndex int
+		var role, content string
+		if err := rows.Scan(&turnIndex, &role, &content); err != nil {
 			return nil, err
 		}
 		remaining := strings.ToLower(content)
@@ -131,7 +135,7 @@ func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, qu
 		}
 		characters := []rune(content)
 		consumed := 0
-		for {
+		for occurrence := 0; ; occurrence++ {
 			offset := strings.Index(remaining, needle)
 			if offset < 0 {
 				break
@@ -148,7 +152,7 @@ func (db *DB) SearchSessionMatches(ctx context.Context, agentType, sessionID, qu
 			if right < len(characters) {
 				after += "…"
 			}
-			matches = append(matches, SessionSearchMatch{Before: before, Match: string(characters[start:end]), After: after})
+			matches = append(matches, SessionSearchMatch{TurnIndex: turnIndex, Role: role, Occurrence: occurrence, Before: before, Match: string(characters[start:end]), After: after})
 			consumed = end
 			remaining = remaining[offset+len(needle):]
 		}

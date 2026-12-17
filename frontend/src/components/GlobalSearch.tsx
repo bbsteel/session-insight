@@ -10,7 +10,11 @@ import { ThemeSwitch } from './ThemeToggle'
 import { formatRelativeTime, useI18n, type Locale } from '../i18n'
 import { openOnModifiedClick, openSessionInNewTab } from '../sessionLink'
 
-function SessionSearchMatches({ result, query }: { result: SearchResult; query: string }) {
+function SessionSearchMatches({ result, query, onSelect }: {
+  result: SearchResult
+  query: string
+  onSelect: (match: SessionSearchMatch) => void
+}) {
   const { t } = useI18n()
   const [matches, setMatches] = useState<SessionSearchMatch[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -46,8 +50,10 @@ function SessionSearchMatches({ result, query }: { result: SearchResult; query: 
         ) : (
           <ol>
             {matches.map((match, matchIndex) => (
-              <li key={matchIndex} className="break-words whitespace-pre-wrap border-b border-[var(--border-muted)] px-3 py-2 last:border-b-0">
+              <li key={matchIndex} className="border-b border-[var(--border-muted)] last:border-b-0">
+                <button type="button" onClick={() => onSelect(match)} className="block w-full break-words whitespace-pre-wrap px-3 py-2 text-left hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)]">
                 {match.before}<mark className="rounded-sm bg-[var(--accent-blue)]/20 text-[var(--text-primary)]">{match.match}</mark>{match.after}
+                </button>
               </li>
             ))}
           </ol>
@@ -198,7 +204,7 @@ function QuotaIcon() {
 }
 
 export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
-  onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }) => void
+  onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => void
   onOpenCodingQuotas?: () => void
 }) {
   const { locale, t } = useI18n()
@@ -371,7 +377,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
     }
   }
 
-  const selectResult = (result: SearchResult) => {
+  const selectResult = (result: SearchResult, match?: SessionSearchMatch) => {
     recordQuery(query)
     // Include the agent because session IDs are only unique within an agent.
     // It also lets the sidebar reveal and focus the exact result.
@@ -380,7 +386,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
     const rootRef = result.is_subagent && result.root_session_id && result.root_agent_type
       ? { id: result.root_session_id, agentType: result.root_agent_type, name: result.root_session_name ?? '' }
       : undefined
-    onSelect?.(result.session_id, result.agent_type, true, query.trim(), rootRef)
+    onSelect?.(result.session_id, result.agent_type, true, query.trim(), rootRef, match)
     setOpen(false)
     setQuery('')
   }
@@ -602,6 +608,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
             key={JSON.stringify([query.trim(), previewResult.agent_type, previewResult.session_id])}
             result={previewResult}
             query={query.trim()}
+            onSelect={match => selectResult(previewResult, match)}
           />
         )}
       </div>

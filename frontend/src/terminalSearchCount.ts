@@ -143,6 +143,8 @@ export async function findTerminalMatch(
     startCol: number
     inclusive: boolean
     wrap: boolean
+    rowRanges?: readonly { start: number; end: number }[]
+    occurrence?: number
     linesPerSlice?: number
     isCancelled?: () => boolean
   },
@@ -174,6 +176,7 @@ export async function findTerminalMatch(
     })
   }
 
+  let remainingOccurrences = spec.occurrence ?? 0
   const scanForward = async (
     fromRow: number,
     fromCol: number,
@@ -190,8 +193,11 @@ export async function findTerminalMatch(
         rowsVisited++
       } else {
         const hits = matchesOnBlock(y, block)
-        const hit = hits.find(m => posAtOrAfter(m.row, m.col, fromRow, fromCol, inclusive))
-        if (hit) return hit
+        for (const hit of hits) {
+          if (!posAtOrAfter(hit.row, hit.col, fromRow, fromCol, inclusive)) continue
+          if (spec.rowRanges && !spec.rowRanges.some(range => hit.row >= range.start && hit.row <= range.end)) continue
+          if (remainingOccurrences-- === 0) return hit
+        }
         y += block.rowCount
         rowsVisited += block.rowCount
       }
@@ -235,7 +241,8 @@ export async function findTerminalMatch(
   }
 
   if (spec.direction === 'next') {
-    const hit = await scanForward(startRow, startCol, spec.inclusive, null)
+    const lastRangeRow = spec.rowRanges?.reduce((lastRow, range) => Math.max(lastRow, range.end), -1)
+    const hit = await scanForward(startRow, startCol, spec.inclusive, lastRangeRow === undefined ? null : lastRangeRow + 1)
     if (hit || !spec.wrap || isCancelled()) return hit
     return scanForward(0, 0, true, startRow + 1)
   }

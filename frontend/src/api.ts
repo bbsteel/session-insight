@@ -668,6 +668,9 @@ export async function fetchSearch(q: string, signal?: AbortSignal): Promise<Sear
 }
 
 export interface SessionSearchMatch {
+  turn_index: number
+  role: string
+  occurrence: number
   before: string
   match: string
   after: string

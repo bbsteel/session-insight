@@ -2492,6 +2492,28 @@ const snapshotTerminal = () => {
               return false
             }
           },
+          flashSearchOccurrence: async (query, rowRanges, occurrence, isCancelled) => {
+            if (!hasWrittenOnce || rowRanges.length === 0) return false
+            const match = await findTerminalMatch(term, query, {
+              caseSensitive: false, wholeWord: false, regex: false,
+            }, {
+              direction: 'next',
+              startRow: rowRanges[0]!.start,
+              startCol: 0,
+              inclusive: true,
+              wrap: false,
+              rowRanges,
+              occurrence,
+              isCancelled: () => disposed || isCancelled(),
+            })
+            if (!match || disposed || isCancelled()) return false
+            openAtTop = false
+            term.select(match.col, match.row, Math.max(1, match.length))
+            term.scrollToLine(Math.max(0, match.row - Math.floor(term.rows / 2)))
+            forceViewportRepaint('search-select', { soft: true })
+            flashLines(match.row, 1)
+            return true
+          },
           toDisplayLine,
           logicalToDisplayLine,
           toOriginalLine,

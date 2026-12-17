@@ -347,9 +347,9 @@ func TestSearchSessionMatchesIncludesRepeatedOccurrences(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []SessionSearchMatch{
-		{Before: "先", Match: "搜索", After: "再搜索"},
-		{Before: "先搜索再", Match: "搜索"},
-		{Before: "最后", Match: "搜索"},
+		{TurnIndex: 0, Role: "user", Occurrence: 0, Before: "先", Match: "搜索", After: "再搜索"},
+		{TurnIndex: 0, Role: "user", Occurrence: 1, Before: "先搜索再", Match: "搜索"},
+		{TurnIndex: 1, Role: "assistant", Occurrence: 0, Before: "最后", Match: "搜索"},
 	}
 	if !reflect.DeepEqual(matches, want) {
 		t.Fatalf("matches = %#v, want %#v", matches, want)
