@@ -203,12 +203,13 @@ function QuotaIcon() {
   )
 }
 
-export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
+export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCodingQuotas }: {
+  query: string
+  onQueryChange: (query: string) => void
   onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => void
   onOpenCodingQuotas?: () => void
 }) {
   const { locale, t } = useI18n()
-  const [query, setQuery] = useState('')
   const [results, setResults] = useState<SearchResult[]>([])
   const [loading, setLoading] = useState(false)
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null)
@@ -289,7 +290,12 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
     setLoading(true)
     debounceRef.current = setTimeout(() => {
       fetchSearch(query.trim(), controller.signal)
-        .then(data => { if (!controller.signal.aborted) { setResults(data); setOpen(true); setActiveIndex(-1) } })
+        .then(data => {
+          if (controller.signal.aborted) return
+          setResults(data)
+          if (document.activeElement === inputRef.current) setOpen(true)
+          setActiveIndex(-1)
+        })
         .catch(() => { if (!controller.signal.aborted) setResults([]) })
         .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     }, 250)
@@ -388,11 +394,11 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
       : undefined
     onSelect?.(result.session_id, result.agent_type, true, query.trim(), rootRef, match)
     setOpen(false)
-    setQuery('')
+    setActiveIndex(-1)
   }
 
   const selectHistory = (q: string) => {
-    setQuery(q)
+    onQueryChange(q)
     inputRef.current?.focus()
   }
 
@@ -446,7 +452,7 @@ export default function GlobalSearch({ onSelect, onOpenCodingQuotas }: {
           type="search"
           placeholder={searchPlaceholder}
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={e => onQueryChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={openDropdown}
           onClick={openDropdown}

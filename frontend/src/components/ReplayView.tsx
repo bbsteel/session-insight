@@ -100,6 +100,8 @@ function writeCollabDockPrefs(mode: CollabDockMode, height: number, autoFit: boo
 const COLLAB_TERMINAL_CODES = new Set(['session_not_found', 'collaboration_not_indexed', 'collaboration_unsupported'])
 
 interface Props {
+  searchQuery: string
+  onSearchQueryChange: (query: string) => void
   sessionId: string | null
   searchTarget?: { sessionId: string; agentType: string; query: string; match?: SessionSearchMatch } | null
   // Root ancestor of a subagent session opened from global search: drives the
@@ -145,7 +147,7 @@ function OverviewButton({ onHome }: { onHome?: () => void }) {
   )
 }
 
-export default function ReplayView({ sessionId, searchTarget, searchRootRef, onSelect, onHome, onOpenCodingQuotas, bookmarkChange, onBookmarkChange }: Props) {
+export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange, searchTarget, searchRootRef, onSelect, onHome, onOpenCodingQuotas, bookmarkChange, onBookmarkChange }: Props) {
   const { locale, t } = useI18n()
   const [session, setSession] = useState<SessionDetail | null>(null)
   const [capPanelOpen, setCapPanelOpen] = useState(false)
@@ -1775,7 +1777,7 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
 
   if (!sessionId) return (
     <main className="flex-1 flex flex-col min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
       <div className="flex-1 flex items-center justify-center">
         <div className="text-center px-6">
           <div className="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--bg-inset)] text-nav text-[var(--text-muted)]">SI</div>
@@ -1788,7 +1790,7 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
 
   if (loading) return (
     <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
       <div className="p-4 space-y-3">{Array.from({ length: 3 }).map((_, i) => (
         <div key={i} className="rounded-lg border border-[var(--border-muted)] bg-[var(--bg-surface)] p-3">
           <div className="h-5 w-44 bg-[var(--bg-surface-hover)] rounded-sm animate-pulse" />
@@ -1810,7 +1812,7 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
       : ''
     return (
       <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)] flex flex-col">
-        <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+        <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
         {session && (
           <header className="flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3" style={{ height: '40px' }}>
             <OverviewButton onHome={onHome} />
@@ -1979,7 +1981,7 @@ export default function ReplayView({ sessionId, searchTarget, searchRootRef, onS
 
   return (
     <main className="flex-1 flex flex-col min-w-[360px] overflow-hidden relative">
-      <GlobalSearch onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
       <header className="relative flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center px-3" style={{ height: '40px', zIndex: 'var(--z-sticky)' }} data-testid="session-toolbar">
         <div className="flex items-center gap-2">
           <OverviewButton onHome={onHome} />
