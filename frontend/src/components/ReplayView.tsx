@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState, useRef, useMemo, startTransition } from 'react'
-import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged, type CollaborationDetailResponse, type SessionSearchMatch } from '../api'
+import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchCollaborationSummaries, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged, type BackingSessionSummary, type CollaborationDetailResponse, type SessionSearchMatch } from '../api'
 import { DEFAULT_FILE_OPEN_EXTS, extractPathMatches, extractPathsAt, parseExtList, type PathMatch } from '../filePathDetection'
 import { extractTerminalUrlMatches, type TerminalUrlMatch } from '../terminalUrlDetection'
 import type { AgentInfo, EditCall, PositionsResponse, SessionDetail } from '../types'
@@ -64,9 +64,6 @@ type ViewMode = 'terminal' | 'analytics'
 const MIN_TERMINAL_HEIGHT_PX = 240
 
 const COLLAB_DOCK_PREFS_KEY = 'si-collab-dock'
-// Sub-session positions prefetch throttling (see the prefetch effect).
-const PREFETCH_CONCURRENCY = 3
-const PREFETCH_IDLE_DELAY_MS = 1500
 // Bumped when the default dock mode changes: legacy unversioned prefs were
 // written on mount by the old collapsed-by-default dock, so they do not
 // express an explicit user choice. Ignoring them once lets the dock start
@@ -294,6 +291,48 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     return collabStatus
   }, [collabStatus, viewingChildSession, parentCollab, sessionId])
+  // Sub-session navigation metadata, fetched in ONE batch when the list is
+  // obtained (never one request per child). Keyed by agentType:sessionId.
+  const [backingSummaries, setBackingSummaries] = useState<Record<string, BackingSessionSummary>>({})
+  const summariesKeyRef = useRef('')
+  const summariesGenRef = useRef(0)
+  const summariesRetriesRef = useRef(0)
+  const [summariesRetry, setSummariesRetry] = useState(0)
+  useEffect(() => {
+    if (collabDisplayStatus.kind !== 'ready') return
+    const detail = collabDisplayStatus.detail
+    const key = `${detail.root_agent_type}:${detail.root_session_id}:${detail.revision}`
+    if (summariesKeyRef.current === key) return
+    summariesKeyRef.current = key
+    summariesRetriesRef.current = 0
+    const gen = ++summariesGenRef.current
+    // No AbortController: the effect re-runs whenever the displayed graph
+    // object changes, and aborting here would cancel an in-flight batch whose
+    // key is still current (the re-run returns early on the same key). Stale
+    // responses are dropped by the generation counter instead.
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    fetchCollaborationSummaries(detail.root_session_id, detail.root_agent_type)
+      .then(res => {
+        if (gen !== summariesGenRef.current) return
+        const next: Record<string, BackingSessionSummary> = {}
+        for (const summary of res.summaries) next[`${summary.agent_type}:${summary.session_id}`] = summary
+        setBackingSummaries(next)
+        if (res.pending > 0 && summariesRetriesRef.current < 3) {
+          // Some children were not ready within the batch budget; the server
+          // keeps what it built, so one follow-up batch picks up the rest.
+          summariesRetriesRef.current += 1
+          retryTimer = setTimeout(() => {
+            if (gen !== summariesGenRef.current) return
+            summariesKeyRef.current = ''
+            setSummariesRetry(n => n + 1)
+          }, 2000)
+        }
+      })
+      .catch(() => {
+        if (gen === summariesGenRef.current) summariesKeyRef.current = ''
+      })
+    return () => { if (retryTimer) clearTimeout(retryTimer) }
+  }, [collabDisplayStatus, summariesRetry])
   const targetDirectory = useMemo<TargetDirectory>(
     () => buildTargetDirectory(
       collabDisplayStatus.kind === 'ready' ? collabDisplayStatus.detail : null,
@@ -424,15 +463,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // 时间戳前缀设置(后端 ts 渲染参数);null = 设置未加载,先不挂终端,
   // 避免渲染与 positions 用了不同的 ts 导致行号错位。
   const [tsKinds, setTsKinds] = useState<string | null>(null)
-  const terminalColsRef = useRef<number | null>(null)
-  terminalColsRef.current = terminalCols
-  const tsKindsRef = useRef<string | null>(null)
-  tsKindsRef.current = tsKinds
-  // Prefetched child-session positions (sub-session list load → all children
-  // at once), keyed by sessionId + cols + tsKinds. Consumed on session swap so
-  // the toolbar navigation counts are available immediately.
-  const positionsCacheRef = useRef(new Map<string, PositionsResponse>())
-  const positionsPrefetchKeysRef = useRef(new Set<string>())
   const [bookmarkBusy, setBookmarkBusy] = useState(false)
   const [bookmarkError, setBookmarkError] = useState<string | null>(null)
   const [noteEditorOpen, setNoteEditorOpen] = useState(false)
@@ -1702,20 +1732,37 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     termControlRef.current?.jumpToPosition(lineStart, logicalStart)
   }, [])
 
+  // Positions that belong to the session currently on screen. Until they
+  // arrive (session just opened / switched), the navigation counts come from
+  // the sub-session metadata batch so the buttons never show without numbers.
+  const positionsForDisplayedSession = positionsData && session && positionsData.session_id === session.id
+    ? positionsData
+    : null
+  const summaryForDisplayedSession = session
+    ? backingSummaries[`${session.agent_type}:${session.id}`]
+    : undefined
+
   const toolCallCount = useMemo(
-    () => (positionsData?.positions ?? []).filter(p => p.kind === 'tool').length,
-    [positionsData],
+    () => (positionsForDisplayedSession
+      ? positionsForDisplayedSession.positions.filter(p => p.kind === 'tool').length
+      : summaryForDisplayedSession?.tool_count ?? 0),
+    [positionsForDisplayedSession, summaryForDisplayedSession],
   )
 
   const interactionCount = useMemo(
-    () => (positionsData?.positions ?? []).filter(p => p.kind === 'user' || p.kind === 'assistant').length,
-    [positionsData],
+    () => (positionsForDisplayedSession
+      ? positionsForDisplayedSession.positions.filter(p => p.kind === 'user' || p.kind === 'assistant').length
+      : summaryForDisplayedSession?.interaction_count ?? 0),
+    [positionsForDisplayedSession, summaryForDisplayedSession],
   )
 
   const outlineItems = useMemo(
     () => outlineItemsFromPositions(positionsData?.positions),
     [positionsData],
   )
+  const outlineCount = positionsForDisplayedSession
+    ? outlineItems.length
+    : summaryForDisplayedSession?.outline_count ?? 0
 
   // Current position = outline event nearest the viewport center. Computed
   // against ALL outline items — the panel decides afterwards whether the
@@ -1810,22 +1857,10 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         // outgoing view stays untouched until the new one is ready.
         visibleRangeRef.current = undefined
         jumpBaseRef.current = 0
+        lastColsRef.current = null
         clearTimeout(pollTimerRef.current)
-        const prefetchCols = terminalColsRef.current
-        const prefetchKey = prefetchCols !== null ? `${sessionId}\0${prefetchCols}\0${tsKindsRef.current ?? ''}` : ''
-        const prefetchedPositions = prefetchKey ? positionsCacheRef.current.get(prefetchKey) : undefined
-        if (prefetchedPositions && prefetchCols !== null) {
-          // Positions were prefetched with the sub-session list: reuse them in
-          // the swap commit so counts/folds/minimap render without waiting.
-          positionsCacheRef.current.delete(prefetchKey)
-          lastColsRef.current = prefetchCols
-          setTerminalCols(prefetchCols)
-          setPositionsData(prefetchedPositions)
-        } else {
-          lastColsRef.current = null
-          setTerminalCols(null)
-          setPositionsData(null)
-        }
+        setTerminalCols(null)
+        setPositionsData(null)
         setPositionsBuilding(false)
         // Restore the incoming session's view memory in the swap commit so the
         // outgoing view stays untouched until the new session is ready.
@@ -1891,64 +1926,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     // under the new revision, so refetch (202-polling included).
     // tsKinds: 时间戳选项改变布局,渲染与 positions 必须成对刷新。
   }, [sessionId, terminalCols, contentVersion, tsKinds])
-
-  // Prefetch positions for backed sub-sessions so switching to a child shows
-  // its navigation counts (messages / tool calls / key events) immediately
-  // instead of waiting for a per-session positions round trip.
-  //
-  // Deliberately throttled: each positions request can trigger a server-side
-  // build (render + semantic outline + SQLite write), so firing one per child
-  // simultaneously on a cold cache starves the server and stalls the session
-  // the user is actually looking at. Gates:
-  //   - only while the sub-session dock is open (or a child is open — its dock
-  //     lists the parent's children), i.e. when the user can actually click a
-  //     lane;
-  //   - after a short idle delay, so the current session's own render and
-  //     positions complete first;
-  //   - at most PREFETCH_CONCURRENCY requests in flight.
-  useEffect(() => {
-    if (collabDisplayStatus.kind !== 'ready' || terminalCols === null || tsKinds === null) return
-    if (!collabDockOpen && !viewingChildSession) return
-    const ts = tsKinds
-    const queue: { sessionId: string; key: string }[] = []
-    for (const invocation of collabDisplayStatus.detail.invocations) {
-      const backing = invocation.backing_session
-      if (!backing || backing.session_id === sessionId) continue
-      const key = `${backing.session_id}\0${terminalCols}\0${ts}`
-      if (positionsPrefetchKeysRef.current.has(key)) continue
-      positionsPrefetchKeysRef.current.add(key)
-      queue.push({ sessionId: backing.session_id, key })
-    }
-    if (queue.length === 0) return
-    let cancelled = false
-    const timers: ReturnType<typeof setTimeout>[] = []
-    let inFlight = 0
-    let next = 0
-    const pump = () => {
-      if (cancelled) return
-      while (inFlight < PREFETCH_CONCURRENCY && next < queue.length) {
-        const item = queue[next++]
-        inFlight++
-        fetchPositions(item.sessionId, terminalCols ?? 0, ts)
-          .then(result => {
-            if (result.status === 'ready') positionsCacheRef.current.set(item.key, result.data)
-            else positionsPrefetchKeysRef.current.delete(item.key)
-          })
-          .catch(() => { positionsPrefetchKeysRef.current.delete(item.key) })
-          .finally(() => {
-            inFlight--
-            pump()
-          })
-      }
-    }
-    // Let the current session's own render/positions finish before the
-    // prefetch burst starts competing for the server.
-    timers.push(setTimeout(pump, PREFETCH_IDLE_DELAY_MS))
-    return () => {
-      cancelled = true
-      for (const t of timers) clearTimeout(t)
-    }
-  }, [collabDisplayStatus, terminalCols, tsKinds, sessionId, collabDockOpen, viewingChildSession])
 
   // Translate terminal scroll events into ScrollMetrics + visibleRange so that
   // MiniMap stays in sync even though there's no DOM scroller to observe.
@@ -2468,7 +2445,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
             } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
             title={t('replay.outline')}
           >
-            {t('replay.outline')}{outlineItems.length > 0 ? ` ${formatNumber(locale, outlineItems.length)}` : ''}
+            {t('replay.outline')}{outlineCount > 0 ? ` ${formatNumber(locale, outlineCount)}` : ''}
           </button>
         </div>
         <span ref={visibleRangeLabelRef} className="flex-shrink-0 text-meta text-[var(--text-muted)]">

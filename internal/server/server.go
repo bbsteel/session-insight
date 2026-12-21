@@ -178,6 +178,7 @@ func (s *Server) registerRoutes() {
 	s.Mux.HandleFunc("GET /api/sessions/{id}/terminal", s.handleGetSessionTerminal)
 	s.Mux.HandleFunc("POST /api/sessions/{id}/terminal/focus", s.handleFocusSessionTerminal)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/collaboration", s.handleGetCollaboration)
+	s.Mux.HandleFunc("GET /api/sessions/{id}/collaboration/summaries", s.handleGetCollaborationSummaries)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/git-evidence", s.handleGetGitEvidence)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/git-evidence/files/{fileKey}/patch", s.handleGetGitEvidencePatch)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/change-requests", s.handleGetSessionChangeRequests)

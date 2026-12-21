@@ -166,3 +166,54 @@ func (db *DB) GetPositionCache(agentType, sessionID string, revision int64, cols
 		Positions:  positions,
 	}, nil
 }
+
+// PositionKindCounts returns per-kind position counts for a session's newest
+// cached layout (any content revision / terminal width) plus that layout's
+// total line count. ok is false when the session has no position cache yet.
+//
+// Counts are layout-independent metadata (how many interactions, tool calls
+// and key events a session has), so the newest cached layout is a valid
+// source regardless of the width it was built for. Callers that need
+// line-accurate data must use GetPositionCache with the exact key instead.
+func (db *DB) PositionKindCounts(agentType, sessionID string) (counts map[string]int, totalLines int, ok bool, err error) {
+	var revision int64
+	var cols int
+	err = db.conn.QueryRow(
+		`SELECT revision, cols, total_lines FROM session_position_caches
+		 WHERE agent_type = ? AND session_id = ?
+		 ORDER BY generated_at DESC, revision DESC, cols DESC
+		 LIMIT 1`,
+		agentType, sessionID,
+	).Scan(&revision, &cols, &totalLines)
+	if err == sql.ErrNoRows {
+		return nil, 0, false, nil
+	}
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("query newest position cache: %w", err)
+	}
+
+	rows, err := db.conn.Query(
+		`SELECT kind, COUNT(*) FROM session_positions
+		 WHERE agent_type = ? AND session_id = ? AND revision = ? AND cols = ?
+		 GROUP BY kind`,
+		agentType, sessionID, revision, cols,
+	)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("query position kind counts: %w", err)
+	}
+	defer rows.Close()
+
+	counts = make(map[string]int)
+	for rows.Next() {
+		var kind string
+		var n int
+		if err := rows.Scan(&kind, &n); err != nil {
+			return nil, 0, false, fmt.Errorf("scan position kind count: %w", err)
+		}
+		counts[kind] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	return counts, totalLines, true, nil
+}
