@@ -20,7 +20,7 @@ assert.ok(expectedModelName, 'SI_VERIFY_CHILD_MODEL is required')
 const browser = await chromium.launch({ headless: true })
 try {
   for (const [locale, modelLabel, collaborationLabel] of [
-    ['en', 'Model', 'Collaboration'],
+    ['en', 'Model', 'Sub-sessions'],
     ['zh-CN', '模型', '子会话'],
   ]) {
     const context = await browser.newContext({ viewport: { width: 1600, height: 900 } })

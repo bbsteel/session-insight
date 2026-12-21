@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState, useRef, useMemo, startTransition } from 'react'
-import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged, type SessionSearchMatch } from '../api'
+import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged, type CollaborationDetailResponse, type SessionSearchMatch } from '../api'
 import { DEFAULT_FILE_OPEN_EXTS, extractPathMatches, extractPathsAt, parseExtList, type PathMatch } from '../filePathDetection'
 import { extractTerminalUrlMatches, type TerminalUrlMatch } from '../terminalUrlDetection'
 import type { AgentInfo, EditCall, PositionsResponse, SessionDetail } from '../types'
@@ -16,6 +16,7 @@ import CollaborationDock, {
 } from './CollaborationDock'
 import { isGraphEmpty } from '../collaboration/dockState'
 import { resolveAnchorJump } from '../collaboration/jumpTargets'
+import { buildTargetDirectory, findTargetTokenMatches, type TargetDirectory, type TargetTokenMatch } from '../collaboration/targetLinks'
 import type { SourceAnchorDTO } from '../collaboration/types'
 import type { BookmarkChange } from '../bookmarkState'
 import type { ScrollMetrics } from '../minimapGeometry'
@@ -215,7 +216,9 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const wasCollabDockOpenRef = useRef(false)
   const terminalColumnRef = useRef<HTMLDivElement | null>(null)
   const [terminalColumnHeight, setTerminalColumnHeight] = useState(0)
-  // Track the parent of a standalone child opened through global search.
+  // Parent context of a child session opened from the dock, a `target:` link,
+  // or global search: drives the back-to-parent breadcrumb so the child gets
+  // its own toolbar and navigation bar instead of an inline overlay.
   const [childContext, setChildContext] = useState<{
     childId: string
     childAgentType: string
@@ -223,27 +226,55 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     parentAgentType: string
     parentLabel: string
   } | null>(null)
-  const [inlineChild, setInlineChild] = useState<{
-    parentId: string
-    sessionId: string
-    agentType: string
-    label: string
-  } | null>(null)
-  const activeInlineChild = inlineChild?.parentId === sessionId ? inlineChild : null
-  const inlineChildControlRef = useRef<TerminalControl | null>(null)
-  const inlineChildSourceRef = useRef<{ sessionId: string; cwd: string } | null>(null)
-  const inlineChildSessionId = activeInlineChild?.sessionId
+  const viewingChildSession = Boolean(childContext && sessionId === childContext.childId)
+  // Collaboration graph of the parent session while a child is open: the
+  // child itself has no graph, but its transcript still prints `target:` names
+  // that belong to the parent's graph (siblings and `/root`).
+  const [parentCollabDetail, setParentCollabDetail] = useState<CollaborationDetailResponse | null>(null)
   useEffect(() => {
-    inlineChildSourceRef.current = null
-    if (!inlineChildSessionId) return
+    setParentCollabDetail(null)
+    if (!viewingChildSession || !childContext) return
     let cancelled = false
-    void fetchSession(inlineChildSessionId).then(detail => {
-      if (!cancelled) inlineChildSourceRef.current = { sessionId: inlineChildSessionId, cwd: detail.cwd ?? '' }
-    }).catch(() => {})
-    return () => { cancelled = true }
-  }, [inlineChildSessionId])
-  const closeInlineChild = useCallback(() => setInlineChild(null), [])
-  useEffect(() => { setInlineChild(null) }, [sessionId])
+    const ctrl = new AbortController()
+    fetchCollaborationDetail(childContext.parentId, childContext.parentAgentType, { signal: ctrl.signal })
+      .then(result => {
+        if (cancelled || result === 'not-modified') return
+        setParentCollabDetail(result.detail)
+      })
+      .catch(() => {})
+    return () => { cancelled = true; ctrl.abort() }
+  }, [viewingChildSession, childContext])
+  const targetDirectory = useMemo<TargetDirectory>(
+    () => buildTargetDirectory(
+      collabStatus.kind === 'ready' ? collabStatus.detail : parentCollabDetail,
+      { includeRoot: viewingChildSession },
+    ),
+    [collabStatus, parentCollabDetail, viewingChildSession],
+  )
+  // Selecting another session from the sidebar ends the child breadcrumb.
+  useEffect(() => {
+    setChildContext(ctx => (ctx && ctx.childId !== sessionId ? null : ctx))
+  }, [sessionId])
+  const returnToParentSession = useCallback(() => {
+    setChildContext(ctx => {
+      if (ctx) onSelect?.(ctx.parentId, ctx.parentAgentType)
+      return null
+    })
+  }, [onSelect])
+  const openBackingSession = useCallback(
+    (id: string, agentType: string, _label: string) => {
+      if (!sessionId || !session || id === sessionId) return
+      setChildContext({
+        childId: id,
+        childAgentType: agentType,
+        parentId: sessionId,
+        parentAgentType: session.agent_type,
+        parentLabel: session.name || sessionId,
+      })
+      onSelect?.(id, agentType)
+    },
+    [sessionId, session, onSelect],
+  )
   const collabDockOpen = collabMode !== 'closed'
   const collabAvailable = collabStatus.kind === 'ready' && !isGraphEmpty(collabStatus.detail)
   // True once the current session has shown confirmed collaboration data: a
@@ -489,6 +520,25 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       },
       replayLinkMatcher(t),
       {
+        // `target: <name>` in Codex collaboration tool boxes → open the
+        // backing child session (or the root session when viewing a child).
+        match: (text: string) => findTargetTokenMatches(text, targetDirectory).map(tokenMatch => ({
+          data: tokenMatch,
+          textRange: { start: tokenMatch.start, end: tokenMatch.end },
+        })),
+        tooltip: (data: unknown) => ((data as TargetTokenMatch).resolution.kind === 'root'
+          ? t('collaboration.target.openRoot')
+          : t('collaboration.target.openChild')),
+        onActivate: (_bufLine: number, data: unknown) => {
+          const resolution = (data as TargetTokenMatch).resolution
+          if (resolution.kind === 'root') {
+            returnToParentSession()
+            return
+          }
+          openBackingSession(resolution.sessionId, resolution.agentType, resolution.label)
+        },
+      },
+      {
         // Rows containing an allowlisted file-path token → same file popover.
         // Registered last: edit headers and truncation lines take precedence.
         // validate: the affordance only appears when some candidate on the
@@ -505,52 +555,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         },
       },
     ])
-  }, [openFilePopover, resolveFileCandidate, sessionId, t])
-
-  const registerInlineChildMatchers = useCallback((cols: number) => {
-    const control = inlineChildControlRef.current
-    if (!inlineChildSessionId || !control) return
-    control.setLineMatchers([
-      {
-        match: text => (/\[\+\] \d+ 行被截断/.test(text) ? [{ data: {} }] : []),
-        tooltip: t('replay.expandOutput'),
-        onActivate: (bufferRow, _data, matchIndex) => {
-          const originalRow = control.toOriginalLine(bufferRow)
-          void fetchPositions(inlineChildSessionId, cols, tsKinds ?? '').then(result => {
-            if (inlineChildControlRef.current !== control) return
-            const position = result.status === 'ready'
-              ? result.data.positions.find(item => item.kind === 'trunc' && item.line_start === originalRow)
-              : undefined
-            const outputIndex = typeof position?.payload?.output_index === 'number' ? position.payload.output_index : matchIndex
-            setOutputModal({ sessionId: inlineChildSessionId, outputIndex })
-          }).catch(() => {
-            if (inlineChildControlRef.current === control) setOutputModal({ sessionId: inlineChildSessionId, outputIndex: matchIndex })
-          })
-        },
-      },
-      replayLinkMatcher(t),
-      {
-        match: text => extractPathMatches(text, fileExtsRef.current).map(fileMatch => ({
-          data: fileMatch,
-          textRange: { start: fileMatch.start, end: fileMatch.end },
-        })),
-        tooltip: t('replay.openFileMenu'),
-        validate: async (_lineText, data) => {
-          const source = inlineChildSourceRef.current
-          return source?.sessionId === inlineChildSessionId && (await resolveFileCandidate(data as PathMatch, source.cwd)) !== null
-        },
-        onActivate: (_bufferRow, data, _index, meta) => {
-          const source = inlineChildSourceRef.current
-          if (!meta || source?.sessionId !== inlineChildSessionId) return
-          setCtxMenu({
-            clientX: meta.clientX, clientY: meta.clientY, cellColumn: meta.cellColumn, textOffset: meta.textOffset,
-            originalRow: null, lineText: meta.lineText, selectionText: '', collapsedFoldKeys: [],
-            selectedFile: data as PathMatch, fileOnly: true, childCwd: source.cwd,
-          })
-        },
-      },
-    ])
-  }, [inlineChildSessionId, resolveFileCandidate, t, tsKinds])
+  }, [openFilePopover, resolveFileCandidate, sessionId, t, targetDirectory, openBackingSession, returnToParentSession])
 
   // Position-dependent matchers (e.g. truncation rows) read positions through
   // a ref; rescan when positions arrive so they work without a resize.
@@ -605,12 +610,12 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
 
   // Terminal context menu: opened by right-click with a snapshot of the
   // collapse state so item enablement is stable while the menu is up.
-  const [ctxMenu, setCtxMenu] = useState<(TerminalContextMenuEvent & { fileOnly?: boolean; editIdx?: number; childCwd?: string }) | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<(TerminalContextMenuEvent & { fileOnly?: boolean; editIdx?: number }) | null>(null)
   const handleTerminalContextMenu = useCallback((e: TerminalContextMenuEvent) => setCtxMenu(e), [])
   useEffect(() => {
     setCtxMenu(null)
     setOutputModal(null)
-  }, [sessionId, viewMode, inlineChildSessionId])
+  }, [sessionId, viewMode])
 
   const toggleBookmark = useCallback(async () => {
     if (!session || bookmarkBusy) return
@@ -827,33 +832,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     writeCollabDockPrefs(collabMode, collabHeightRef.current, collabAutoFit)
   }, [collabMode, collabAutoFit])
 
-  const openBackingSession = useCallback(
-    (id: string, agentType: string, label: string) => {
-      if (!sessionId) return
-      setInlineChild({ parentId: sessionId, sessionId: id, agentType, label })
-    },
-    [sessionId],
-  )
-
-  useEffect(() => {
-    if (!activeInlineChild || outputModal || ctxMenu?.childCwd !== undefined) return
-    const returnOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      closeInlineChild()
-    }
-    document.addEventListener('keydown', returnOnEscape, true)
-    return () => document.removeEventListener('keydown', returnOnEscape, true)
-  }, [activeInlineChild, closeInlineChild, ctxMenu?.childCwd, outputModal])
-
-  const returnToParentSession = useCallback(() => {
-    setChildContext((ctx) => {
-      if (ctx) onSelect?.(ctx.parentId, ctx.parentAgentType)
-      return null
-    })
-  }, [onSelect])
-
   // Global-search landing on a subagent session reuses the dock breadcrumb:
   // the main view shows the child transcript while the chip offers a jump
   // back to the root parent (which is where the sidebar focus landed).
@@ -880,7 +858,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       const target = resolveAnchorJump(anchor, positions, targetKind)
       const control = termControlRef.current
       if (!target || !control) return
-      setInlineChild(null)
 
       // A Chrys sub-agent call lives inside the parent Tools fold. Resolve in
       // the original coordinate space, open every collapsed ancestor first,
@@ -1028,7 +1005,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // Bumped on every open so an already-open bar pulls focus back to itself.
   const [searchFocusToken, setSearchFocusToken] = useState(0)
   const openTerminalSearch = useCallback(() => {
-    setInlineChild(null)
     setViewMode('terminal')
     setSearchOpen(true)
     setSearchFocusToken(t => t + 1)
@@ -1045,7 +1021,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     if (viewMode !== 'terminal') setSearchOpen(false)
   }, [viewMode])
   useEffect(() => {
-    if (!sessionId || activeInlineChild) return
+    if (!sessionId) return
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
         const target = e.target
@@ -1065,28 +1041,27 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [sessionId, openTerminalSearch, activeInlineChild])
+  }, [sessionId, openTerminalSearch])
 
   // Ctrl+C / Ctrl+Shift+C / Ctrl+Insert to copy terminal selection.
   // Capture phase: xterm's helper textarea stops keydown propagation before
   // the bubble phase, so we must intercept the event during capture.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (viewMode !== 'terminal' && !activeInlineChild) return
+      if (viewMode !== 'terminal') return
       const isCopy =
         ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'c') ||
         ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'C') ||
         (e.ctrlKey && e.key === 'Insert')
       if (!isCopy) return
-      const control = activeInlineChild ? inlineChildControlRef.current : termControlRef.current
-      const selectedText = control?.getSelectionText() ?? ''
+      const selectedText = termControlRef.current?.getSelectionText() ?? ''
       if (selectedText.length === 0) return
       e.preventDefault()
       void navigator.clipboard.writeText(selectedText)
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [viewMode, activeInlineChild])
+  }, [viewMode])
 
   // "Open in editor" target for the clicked row, resolved asynchronously so
   // the item only appears for files that actually exist. Edit header rows use
@@ -1113,7 +1088,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       const search = (e.new_string || e.old_string).split('\n').find(l => l.trim())
       void resolveFile(e.file_path, cwd).then(p => { if (p) show(p, null, search) })
     } else if (ctxMenu.selectedFile) {
-      void resolveFileCandidate(ctxMenu.selectedFile, ctxMenu.childCwd).then(hit => {
+      void resolveFileCandidate(ctxMenu.selectedFile).then(hit => {
         if (hit) show(hit.path, hit.line)
       })
     } else {
@@ -1170,7 +1145,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       handleToggleFollow()
       setCtxMenu(null)
     }
-    const sessionCwd = ctxMenu?.childCwd ?? session?.cwd ?? ''
+    const sessionCwd = session?.cwd ?? ''
 
     // File actions shared by the left-click popover and the full menu.
     const openWithEditor = () => {
@@ -1679,7 +1654,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   useEffect(() => {
     if (!sessionId || !session?.turns?.length) return
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (activeInlineChild) return
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -1693,7 +1667,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [jump, session?.turns?.length, sessionId, childContext, returnToParentSession, activeInlineChild])
+  }, [jump, session?.turns?.length, sessionId, childContext, returnToParentSession])
 
   useEffect(() => {
     if (!sessionId) { setSession(null); setEdits([]); return }
@@ -2102,7 +2076,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
           </button>
           <button
             onClick={() => {
-              setInlineChild(null)
               startTransition(() => setViewMode(v => v === 'analytics' ? 'terminal' : 'analytics'))
             }}
             className={`h-7 rounded-md px-2 text-nav ${viewMode === 'analytics' ? 'text-[var(--accent-blue)] bg-[var(--accent-blue)]/10' : 'text-[var(--text-secondary)]'} hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
@@ -2207,10 +2180,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
           <span className="text-nav text-[var(--text-muted)]">{t('replay.navigation')}</span>
           <button
             onClick={() => {
-              closeInlineChild()
-              if (activeInlineChild) setViewMode('terminal')
               setShowUserPanel(v => {
-                const next = Boolean(activeInlineChild) || !v
+                const next = !v
                 if (next) {
                   setShowToolPanel(false)
                   setShowOutlinePanel(false)
@@ -2232,10 +2203,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
           </button>
           <button
             onClick={() => {
-              closeInlineChild()
-              if (activeInlineChild) setViewMode('terminal')
               setShowToolPanel(v => {
-                const next = Boolean(activeInlineChild) || !v
+                const next = !v
                 if (next) {
                   setShowUserPanel(false)
                   setShowOutlinePanel(false)
@@ -2257,10 +2226,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
           </button>
           <button
             onClick={() => {
-              closeInlineChild()
-              if (activeInlineChild) setViewMode('terminal')
               setShowOutlinePanel(v => {
-                const next = Boolean(activeInlineChild) || !v
+                const next = !v
                 if (next) {
                   setShowUserPanel(false)
                   setShowToolPanel(false)
@@ -2384,7 +2351,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         />
       )}
 
-      <div className={`flex min-h-0 flex-1 overflow-hidden ${activeInlineChild ? '[&>.minimap-shell]:invisible' : ''}`}>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         <div ref={terminalColumnRef} className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {childContext && sessionId === childContext.childId && (
             <div
@@ -2424,14 +2391,14 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               onResizeEnd={persistCollabHeight}
               onContentHeightChange={setCollabContentHeight}
               onOpenSession={openBackingSession}
-              onReturnToParent={closeInlineChild}
+              onReturnToParent={returnToParentSession}
               onJumpToLaunch={(_id, anchor) => jumpToCollabAnchor(anchor, 'launch')}
               onJumpToResult={(_id, anchor) => jumpToCollabAnchor(anchor, 'result')}
               returnToParentActive={Boolean(childContext && sessionId === childContext.childId)}
             />
           )}
           <div className="relative flex min-w-0 flex-1 overflow-hidden">
-          <div className={`relative flex min-w-0 flex-1 overflow-hidden ${activeInlineChild ? 'invisible' : ''}`}>
+          <div className="relative flex min-w-0 flex-1 overflow-hidden">
           {viewMode === 'terminal' && searchOpen && (
             <TerminalSearchBar
               controlRef={termControlRef}
@@ -2549,33 +2516,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
             />
           )}
           </div>
-          {activeInlineChild && (
-            <div className="absolute inset-0 flex min-h-0 flex-col bg-[var(--bg-surface)]" data-testid="collaboration-inline-child">
-              <div className="flex flex-shrink-0 items-center gap-2 border-b border-[var(--border-default)] px-3 py-1">
-                <span className="min-w-0 flex-1 break-words text-meta text-[var(--text-secondary)]">
-                  {t('collaboration.backing.inlineChild', { label: activeInlineChild.label })}
-                </span>
-                <button
-                  type="button"
-                  onClick={closeInlineChild}
-                  className="h-6 flex-shrink-0 rounded-md px-2 text-meta text-[var(--accent-blue)] hover:bg-[var(--bg-surface-hover)]"
-                  data-testid="collaboration-inline-return"
-                >
-                  ← {t('collaboration.backing.back')}
-                </button>
-              </div>
-              <Suspense fallback={<div className="flex-1 bg-[var(--bg-inset)]" />}>
-                <TerminalPanel
-                  key={`${activeInlineChild.agentType}:${activeInlineChild.sessionId}`}
-                  sessionId={activeInlineChild.sessionId}
-                  agentType={activeInlineChild.agentType}
-                  tsKinds={tsKinds ?? ''}
-                  controlRef={inlineChildControlRef}
-                  onColsReady={registerInlineChildMatchers}
-                />
-              </Suspense>
-            </div>
-          )}
         </div>
         </div>
         <MiniMap
