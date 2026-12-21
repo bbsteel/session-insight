@@ -21,7 +21,7 @@ const browser = await chromium.launch({ headless: true })
 try {
   for (const [locale, modelLabel, collaborationLabel] of [
     ['en', 'Model', 'Collaboration'],
-    ['zh-CN', '模型', '协作'],
+    ['zh-CN', '模型', '子会话'],
   ]) {
     const context = await browser.newContext({ viewport: { width: 1600, height: 900 } })
     const page = await context.newPage()
