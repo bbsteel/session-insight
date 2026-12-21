@@ -14,7 +14,7 @@ import CollaborationDock, {
   MIN_DOCK_HEIGHT_PX,
   type CollaborationDockStatus,
 } from './CollaborationDock'
-import { isGraphEmpty } from '../collaboration/dockState'
+import { backingInvocationIdForSession, isGraphEmpty } from '../collaboration/dockState'
 import { resolveAnchorJump } from '../collaboration/jumpTargets'
 import { buildTargetDirectory, findTargetTokenMatches, type TargetDirectory, type TargetTokenMatch } from '../collaboration/targetLinks'
 import type { SourceAnchorDTO } from '../collaboration/types'
@@ -228,11 +228,13 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   } | null>(null)
   const viewingChildSession = Boolean(childContext && sessionId === childContext.childId)
   // Collaboration graph of the parent session while a child is open: the
-  // child itself has no graph, but its transcript still prints `target:` names
-  // that belong to the parent's graph (siblings and `/root`).
+  // child itself has no graph, but the sub-session list and `target:` links
+  // still belong to the parent's graph (siblings and `/root`).
   const [parentCollabDetail, setParentCollabDetail] = useState<CollaborationDetailResponse | null>(null)
+  const [parentCollabState, setParentCollabState] = useState<'loading' | 'ready' | 'error'>('loading')
   useEffect(() => {
     setParentCollabDetail(null)
+    setParentCollabState('loading')
     if (!viewingChildSession || !childContext) return
     let cancelled = false
     const ctrl = new AbortController()
@@ -240,16 +242,26 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       .then(result => {
         if (cancelled || result === 'not-modified') return
         setParentCollabDetail(result.detail)
+        setParentCollabState('ready')
       })
-      .catch(() => {})
+      .catch(() => { if (!cancelled) setParentCollabState('error') })
     return () => { cancelled = true; ctrl.abort() }
   }, [viewingChildSession, childContext])
+  // The dock and `target:` links keep showing the sub-session list while a
+  // child session is open, sourced from the parent's collaboration graph.
+  const collabDisplayStatus = useMemo<CollaborationDockStatus>(() => {
+    if (collabStatus.kind === 'ready') return collabStatus
+    if (!viewingChildSession) return collabStatus
+    if (parentCollabState === 'ready' && parentCollabDetail) return { kind: 'ready', detail: parentCollabDetail }
+    if (parentCollabState === 'error') return { kind: 'error', code: 'request_failed' }
+    return { kind: 'loading' }
+  }, [collabStatus, viewingChildSession, parentCollabState, parentCollabDetail])
   const targetDirectory = useMemo<TargetDirectory>(
     () => buildTargetDirectory(
-      collabStatus.kind === 'ready' ? collabStatus.detail : parentCollabDetail,
+      collabDisplayStatus.kind === 'ready' ? collabDisplayStatus.detail : null,
       { includeRoot: viewingChildSession },
     ),
-    [collabStatus, parentCollabDetail, viewingChildSession],
+    [collabDisplayStatus, viewingChildSession],
   )
   // Selecting another session from the sidebar ends the child breadcrumb.
   useEffect(() => {
@@ -264,6 +276,19 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const openBackingSession = useCallback(
     (id: string, agentType: string, _label: string) => {
       if (!sessionId || !session || id === sessionId) return
+      // While a child is open the dock lists the parent's sub-sessions, so a
+      // sibling switch keeps the same root/parent context.
+      if (viewingChildSession && childContext) {
+        setChildContext({
+          childId: id,
+          childAgentType: agentType,
+          parentId: childContext.parentId,
+          parentAgentType: childContext.parentAgentType,
+          parentLabel: childContext.parentLabel,
+        })
+        onSelect?.(id, agentType)
+        return
+      }
       setChildContext({
         childId: id,
         childAgentType: agentType,
@@ -273,10 +298,16 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       })
       onSelect?.(id, agentType)
     },
-    [sessionId, session, onSelect],
+    [sessionId, session, onSelect, viewingChildSession, childContext],
+  )
+  const currentChildInvocationId = useMemo(
+    () => (viewingChildSession && collabDisplayStatus.kind === 'ready' && sessionId && session && session.id === sessionId
+      ? backingInvocationIdForSession(collabDisplayStatus.detail, session.agent_type, sessionId)
+      : null),
+    [viewingChildSession, collabDisplayStatus, sessionId, session],
   )
   const collabDockOpen = collabMode !== 'closed'
-  const collabAvailable = collabStatus.kind === 'ready' && !isGraphEmpty(collabStatus.detail)
+  const collabAvailable = collabDisplayStatus.kind === 'ready' && !isGraphEmpty(collabDisplayStatus.detail)
   // True once the current session has shown confirmed collaboration data: a
   // later live transition (delete → session_not_found, re-index → zero-child)
   // then surfaces the typed state inside the open dock instead of silently
@@ -876,6 +907,28 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     },
     [folds, positionsData],
   )
+
+  // Anchor jumps target the parent transcript, so from a child-session view
+  // they first return to the parent and land there once its positions load.
+  const pendingCollabJumpRef = useRef<{ sessionId: string; anchor: SourceAnchorDTO | null; targetKind: 'launch' | 'result' } | null>(null)
+  const requestCollabJump = useCallback(
+    (anchor: SourceAnchorDTO | null, targetKind: 'launch' | 'result') => {
+      if (viewingChildSession && childContext) {
+        pendingCollabJumpRef.current = { sessionId: childContext.parentId, anchor, targetKind }
+        returnToParentSession()
+        return
+      }
+      jumpToCollabAnchor(anchor, targetKind)
+    },
+    [viewingChildSession, childContext, returnToParentSession, jumpToCollabAnchor],
+  )
+  useEffect(() => {
+    const pending = pendingCollabJumpRef.current
+    if (!pending || viewingChildSession || sessionId !== pending.sessionId) return
+    if (!positionsData || positionsData.session_id !== sessionId) return
+    pendingCollabJumpRef.current = null
+    jumpToCollabAnchor(pending.anchor, pending.targetKind)
+  }, [sessionId, viewingChildSession, positionsData, jumpToCollabAnchor])
 
   // Locate a Diff-modal edit in the terminal: same contract as the collab
   // jump — open collapsed ancestor folds first, then resolve the position
@@ -2377,7 +2430,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               // Remount per session so the previous session's lanes and
               // selection never flash into the next session.
               key={sessionId}
-              status={collabStatus}
+              status={collabDisplayStatus}
               mode={collabMode === 'collapsed' ? 'collapsed' : 'expanded'}
               heightPx={collabEffectiveHeight}
               maxHeightPx={collabMaxHeight}
@@ -2392,8 +2445,9 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               onContentHeightChange={setCollabContentHeight}
               onOpenSession={openBackingSession}
               onReturnToParent={returnToParentSession}
-              onJumpToLaunch={(_id, anchor) => jumpToCollabAnchor(anchor, 'launch')}
-              onJumpToResult={(_id, anchor) => jumpToCollabAnchor(anchor, 'result')}
+              initialSelectedInvocationId={currentChildInvocationId}
+              onJumpToLaunch={(_id, anchor) => requestCollabJump(anchor, 'launch')}
+              onJumpToResult={(_id, anchor) => requestCollabJump(anchor, 'result')}
               returnToParentActive={Boolean(childContext && sessionId === childContext.childId)}
             />
           )}

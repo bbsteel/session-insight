@@ -67,6 +67,12 @@ interface Props {
   onContentHeightChange: (heightPx: number) => void
   onOpenSession: (id: string, agentType: string, label: string) => void
   onReturnToParent: () => void
+  /**
+   * Invocation whose backing session is currently open in the main view
+   * (child-session view): preselected so the sub-session list keeps showing
+   * which lane the user is on.
+   */
+  initialSelectedInvocationId?: string | null
   onJumpToLaunch: (invocationId: string, anchor: SourceAnchorDTO | null) => void
   onJumpToResult: (invocationId: string, anchor: SourceAnchorDTO) => void
   /**
@@ -90,6 +96,7 @@ export default function CollaborationDock({
   onContentHeightChange,
   onOpenSession,
   onReturnToParent,
+  initialSelectedInvocationId,
   onJumpToLaunch,
   onJumpToResult,
   returnToParentActive,
@@ -100,7 +107,7 @@ export default function CollaborationDock({
   const summary = useMemo(() => (model ? summarizeTimeline(model) : null), [model])
   const peakParallel = useMemo(() => (detail && mode === 'collapsed' ? peakConcurrentChildren(detail) : 0), [detail, mode])
 
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedInvocationId ?? null)
   const [invocationMissing, setInvocationMissing] = useState(false)
 
   // A live re-index can drop the selected invocation: clear the selection and
