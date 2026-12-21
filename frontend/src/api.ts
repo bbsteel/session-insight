@@ -1270,9 +1270,12 @@ export async function removeSessionTitle(sessionId: string, agent: string): Prom
 export function watchSessionsChanged(
   onChange: () => void,
   onConnectionChange?: (connected: boolean) => void,
+  onSummariesReady?: () => void,
 ): () => void {
   const es = new EventSource('/api/events')
   es.addEventListener('sessions_changed', onChange)
+  // Background sub-session metadata finished computing: refetch the batch.
+  if (onSummariesReady) es.addEventListener('collaboration_summaries_ready', onSummariesReady)
   // onopen 在首连和每次自动重连成功时触发，onerror 在断开/重试期间触发；
   // 调用方据此展示断连提示，并在重连后补拉断线期间可能错过的 ping。
   es.onopen = () => onConnectionChange?.(true)

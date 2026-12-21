@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -18,25 +19,22 @@ import (
 // tool calls, key events) the moment the list is obtained, so switching to a
 // child never shows the navigation buttons without numbers. One request
 // returns that metadata for every backed child of a root session — the
-// frontend never issues a request per child.
+// frontend never issues a request per child — and it is answered from the
+// index only.
 //
-// Counts come from the position index (the same position set the toolbar
-// derives its numbers from, so the batch and the toolbar always agree). A
-// child whose positions were never built is computed here once at a canonical
-// layout and stored in the position cache, so later batches are pure index
-// reads. Work is bounded: a small worker pool and a wall-clock budget, after
-// which the remaining children are reported as pending instead of holding the
-// response.
+// A child whose positions were never built is NOT computed inside the
+// request: it is queued to a background builder (bounded workers) that
+// computes the canonical-layout positions in memory — no SQLite write, so
+// background work never contends with the indexer or the positions endpoint —
+// and keeps the resulting counts. When the queue drains the server pings SSE
+// clients with collaboration_summaries_ready so they refetch the batch. The
+// response therefore never waits on a position build, and opening a session
+// is never slowed down by the other children's metadata.
 
-const (
-	// collaborationSummaryWorkers bounds concurrent position builds inside one
-	// batch so a root with dozens of children cannot monopolize the server.
-	collaborationSummaryWorkers = 4
-	// collaborationSummaryBudget caps the synchronous build time of one batch.
-	// Children not finished within it are reported as pending; their positions
-	// are built by the regular per-session flow when the child is opened.
-	collaborationSummaryBudget = 3 * time.Second
-)
+// collaborationSummaryWorkers bounds the background position builds so a
+// root with dozens of children cannot monopolize the server. The builds run
+// off the request path, so this only paces background work.
+const collaborationSummaryWorkers = 3
 
 // collaborationSummaryTarget identifies one backed child session.
 type collaborationSummaryTarget struct {
@@ -59,7 +57,8 @@ type collaborationSummariesResponse struct {
 	RootSessionID string                        `json:"root_session_id"`
 	Revision      int64                         `json:"revision"`
 	Summaries     []collaborationBackingSummary `json:"summaries"`
-	// Pending counts children whose metadata was not ready within the budget.
+	// Pending counts children whose metadata is not in the index yet and was
+	// queued to the background builder.
 	Pending int `json:"pending"`
 }
 
@@ -79,8 +78,110 @@ func positionSummaryCountsFromEntries(entries []db.PositionEntry) (interaction, 
 	return positionSummaryCounts(counts)
 }
 
+// collaborationSummaryBuilder computes missing children's positions in the
+// background. Targets are deduplicated while queued or running, so repeated
+// batch requests never start duplicate work.
+type collaborationSummaryBuilder struct {
+	mu       sync.Mutex
+	cond     *sync.Cond
+	queue    []collaborationSummaryTarget
+	pending  map[collaborationSummaryTarget]struct{}
+	results  map[collaborationSummaryTarget]collaborationBackingSummary
+	inFlight int
+	started  bool
+	workers  int
+	compute  func(collaborationSummaryTarget) (collaborationBackingSummary, bool)
+	onIdle   func()
+}
+
+func newCollaborationSummaryBuilder(
+	workers int,
+	compute func(collaborationSummaryTarget) (collaborationBackingSummary, bool),
+	onIdle func(),
+) *collaborationSummaryBuilder {
+	b := &collaborationSummaryBuilder{
+		pending: make(map[collaborationSummaryTarget]struct{}),
+		results: make(map[collaborationSummaryTarget]collaborationBackingSummary),
+		workers: workers,
+		compute: compute,
+		onIdle:  onIdle,
+	}
+	b.cond = sync.NewCond(&b.mu)
+	return b
+}
+
+// result returns a previously computed summary, if any.
+func (b *collaborationSummaryBuilder) result(target collaborationSummaryTarget) (collaborationBackingSummary, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	summary, ok := b.results[target]
+	return summary, ok
+}
+
+// submit queues targets that are not already queued or running. It never
+// blocks the caller on position builds.
+func (b *collaborationSummaryBuilder) submit(targets []collaborationSummaryTarget) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	added := false
+	for _, target := range targets {
+		if _, exists := b.pending[target]; exists {
+			continue
+		}
+		b.pending[target] = struct{}{}
+		b.queue = append(b.queue, target)
+		added = true
+	}
+	if !added {
+		return
+	}
+	if !b.started {
+		b.started = true
+		for i := 0; i < b.workers; i++ {
+			go b.worker()
+		}
+	}
+	b.cond.Broadcast()
+}
+
+func (b *collaborationSummaryBuilder) worker() {
+	for {
+		b.mu.Lock()
+		for len(b.queue) == 0 {
+			b.cond.Wait()
+		}
+		target := b.queue[0]
+		b.queue = b.queue[1:]
+		b.inFlight++
+		b.mu.Unlock()
+
+		summary, ok := b.compute(target)
+
+		b.mu.Lock()
+		b.inFlight--
+		delete(b.pending, target)
+		if ok {
+			b.results[target] = summary
+		}
+		idle := len(b.pending) == 0
+		b.mu.Unlock()
+		if idle && b.onIdle != nil {
+			b.onIdle()
+		}
+	}
+}
+
+// idle reports whether nothing is queued or running (test helper).
+func (b *collaborationSummaryBuilder) idle() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.pending) == 0
+}
+
 // handleGetCollaborationSummaries serves the navigation metadata for every
-// backed child of one root session in a single response.
+// backed child of one root session in a single index-only response. Children
+// without indexed positions are queued for background computation and
+// reported as pending.
 func (s *Server) handleGetCollaborationSummaries(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -138,39 +239,32 @@ func (s *Server) handleGetCollaborationSummaries(w http.ResponseWriter, r *http.
 		targets = append(targets, key)
 	}
 
-	summaries := make([]collaborationBackingSummary, len(targets))
-	ready := make([]bool, len(targets))
-	var pending []int
-	for i, t := range targets {
-		counts, totalLines, ok, err := s.DB.PositionKindCounts(t.agentType, t.sessionID)
-		if err == nil && ok {
+	summaries := make([]collaborationBackingSummary, 0, len(targets))
+	var missing []collaborationSummaryTarget
+	for _, target := range targets {
+		if counts, totalLines, ok, err := s.DB.PositionKindCounts(target.agentType, target.sessionID); err == nil && ok {
 			interaction, tool, outline := positionSummaryCounts(counts)
-			summaries[i] = collaborationBackingSummary{
-				AgentType:        t.agentType,
-				SessionID:        t.sessionID,
+			summaries = append(summaries, collaborationBackingSummary{
+				AgentType:        target.agentType,
+				SessionID:        target.sessionID,
 				InteractionCount: interaction,
 				ToolCount:        tool,
 				OutlineCount:     outline,
 				TotalLines:       totalLines,
-			}
-			ready[i] = true
+			})
 			continue
 		}
-		pending = append(pending, i)
-	}
-
-	if len(pending) > 0 {
-		s.buildBackingSummaries(r, targets, pending, summaries, ready)
-	}
-
-	out := make([]collaborationBackingSummary, 0, len(targets))
-	pendingCount := 0
-	for i := range targets {
-		if ready[i] {
-			out = append(out, summaries[i])
-		} else {
-			pendingCount++
+		if summary, ok := s.summaries.result(target); ok {
+			summaries = append(summaries, summary)
+			continue
 		}
+		missing = append(missing, target)
+	}
+
+	// Queue the rest for background computation and answer immediately: the
+	// response never waits on a position build.
+	if len(missing) > 0 {
+		s.summaries.submit(missing)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -178,62 +272,15 @@ func (s *Server) handleGetCollaborationSummaries(w http.ResponseWriter, r *http.
 		RootAgentType: stored.Graph.RootAgentType,
 		RootSessionID: stored.Graph.RootSessionID,
 		Revision:      stored.Graph.Revision,
-		Summaries:     out,
-		Pending:       pendingCount,
+		Summaries:     summaries,
+		Pending:       len(missing),
 	})
 }
 
-// buildBackingSummaries fills the missing entries within the batch budget.
-// Each worker computes one child at a time; a child that fails or does not
-// finish in time stays not-ready and is reported as pending.
-func (s *Server) buildBackingSummaries(
-	r *http.Request,
-	targets []collaborationSummaryTarget,
-	pending []int,
-	summaries []collaborationBackingSummary,
-	ready []bool,
-) {
-	deadline := time.Now().Add(collaborationSummaryBudget)
-	queue := make(chan int)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-
-	workers := collaborationSummaryWorkers
-	if len(pending) < workers {
-		workers = len(pending)
-	}
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range queue {
-				if time.Now().After(deadline) || r.Context().Err() != nil {
-					return
-				}
-				summary, ok := s.computeBackingSummary(targets[i].agentType, targets[i].sessionID)
-				if !ok {
-					continue
-				}
-				mu.Lock()
-				summaries[i] = summary
-				ready[i] = true
-				mu.Unlock()
-			}
-		}()
-	}
-	for _, i := range pending {
-		if time.Now().After(deadline) {
-			break
-		}
-		queue <- i
-	}
-	close(queue)
-	wg.Wait()
-}
-
-// computeBackingSummary builds (or reads) one child's canonical-layout
-// positions and returns its navigation counts.
-func (s *Server) computeBackingSummary(agentType, sessionID string) (collaborationBackingSummary, bool) {
+// computeBackingSummary computes one child's navigation counts from a
+// canonical-layout position build held in memory only.
+func (s *Server) computeBackingSummary(target collaborationSummaryTarget) (collaborationBackingSummary, bool) {
+	agentType, sessionID := target.agentType, target.sessionID
 	var rd reader.BaseSessionReader
 	for _, candidate := range s.Readers {
 		if candidate.AgentType() == agentType {
@@ -245,40 +292,29 @@ func (s *Server) computeBackingSummary(agentType, sessionID string) (collaborati
 		return collaborationBackingSummary{}, false
 	}
 
-	var sess *model.Session
 	var detail *model.SessionDetail
-	if mp, ok := rd.(reader.SessionMetaProvider); ok {
-		if meta, err := mp.GetSessionMeta(sessionID); err == nil && meta != nil {
-			sess = meta
-		}
-	}
-	if sess == nil {
+	if _, ok := rd.(reader.SessionMetaProvider); !ok {
 		d, err := rd.GetSession(sessionID)
 		if err != nil || d == nil {
 			return collaborationBackingSummary{}, false
 		}
-		session := d.Session
-		sess = &session
 		detail = d
 	}
 
-	opts := render.ParseTimestampKinds("")
-	revision := positionsRevision(*sess, opts)
-	const cols = render.TermWidth
-	cached, err := s.DB.GetPositionCache(agentType, sessionID, revision, cols)
-	if err != nil || cached == nil {
-		cached, err = s.buildPositionCache(rd, sess, detail, sessionID, cols, opts, revision)
-		if err != nil || cached == nil {
-			return collaborationBackingSummary{}, false
-		}
+	started := time.Now()
+	entries, totalLines, err := s.buildPositions(rd, detail, sessionID, render.TermWidth, render.ParseTimestampKinds(""))
+	if err != nil {
+		log.Printf("sub-session summary build %s/%s failed after %dms: %v", agentType, sessionID, time.Since(started).Milliseconds(), err)
+		return collaborationBackingSummary{}, false
 	}
-	interaction, tool, outline := positionSummaryCountsFromEntries(cached.Positions)
+	interaction, tool, outline := positionSummaryCountsFromEntries(entries)
+	log.Printf("sub-session summary build %s/%s: %d positions in %dms", agentType, sessionID, len(entries), time.Since(started).Milliseconds())
 	return collaborationBackingSummary{
 		AgentType:        agentType,
 		SessionID:        sessionID,
 		InteractionCount: interaction,
 		ToolCount:        tool,
 		OutlineCount:     outline,
-		TotalLines:       cached.TotalLines,
+		TotalLines:       totalLines,
 	}, true
 }

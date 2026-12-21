@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/bbsteel/session-insight/internal/collaboration"
 	"github.com/bbsteel/session-insight/internal/db"
@@ -17,11 +18,34 @@ func backedChild(agentType, sessionID, nativeID, backingSessionID string) collab
 	return inv
 }
 
-// The sub-session metadata batch must return every backed child's navigation
-// counts in one response: index-only for a child whose positions were already
-// built, computed once for a child without a cache, and nothing for children
-// without a backing session or for the root itself.
-func TestGetCollaborationSummariesReturnsEveryBackedChild(t *testing.T) {
+func waitForSummaryBuilder(t *testing.T, srv *Server) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.summaries.idle() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("background summary builder did not become idle")
+}
+
+func summariesBySession(t *testing.T, body map[string]any) map[string]map[string]any {
+	t.Helper()
+	raw, _ := body["summaries"].([]any)
+	bySession := map[string]map[string]any{}
+	for _, item := range raw {
+		entry, _ := item.(map[string]any)
+		bySession[entry["session_id"].(string)] = entry
+	}
+	return bySession
+}
+
+// The batch is index-only and asynchronous: the first response carries the
+// children already in the index and reports the rest as pending (queued to
+// the background builder, never built inside the request). After the builder
+// drains, the same batch returns every backed child.
+func TestGetCollaborationSummariesIsIndexOnlyThenCompletes(t *testing.T) {
 	database := openCollabAPIDB(t)
 	seedCollabSession(t, database, "codex", "root", false)
 	seedCollabSession(t, database, "codex", "child-cached", true)
@@ -36,8 +60,8 @@ func TestGetCollaborationSummariesReturnsEveryBackedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// One child already has positions in the index: its counts must come from
-	// the index without touching the reader.
+	// One child already has positions in the index: its counts come from the
+	// index without touching the reader.
 	if err := database.SavePositionCache("codex", "child-cached", 7, 80, 500, []db.PositionEntry{
 		{PositionKey: "user:0", Kind: "user", TurnIndex: 0, LineStart: 1},
 		{PositionKey: "assistant:0", Kind: "assistant", TurnIndex: 0, LineStart: 2},
@@ -63,26 +87,20 @@ func TestGetCollaborationSummariesReturnsEveryBackedChild(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
 	}
-	if got := body["pending"]; got != float64(0) {
-		t.Errorf("pending = %v, want 0 (every child resolved in one batch)", got)
+	if got := body["pending"]; got != float64(1) {
+		t.Fatalf("pending = %v, want 1 (the child without indexed positions)", got)
 	}
-	rawSummaries, _ := body["summaries"].([]any)
-	if len(rawSummaries) != 2 {
-		t.Fatalf("summaries = %d, want 2 (backed children only): %s", len(rawSummaries), w.Body.String())
+	first := summariesBySession(t, body)
+	if _, ok := first["child-fresh"]; ok {
+		t.Error("child without indexed positions must not be built inside the request")
 	}
-	bySession := map[string]map[string]any{}
-	for _, raw := range rawSummaries {
-		entry, _ := raw.(map[string]any)
-		bySession[entry["session_id"].(string)] = entry
-	}
-	if _, ok := bySession["root"]; ok {
+	if _, ok := first["root"]; ok {
 		t.Error("root session must not appear in its own child summaries")
 	}
-	if _, ok := bySession["embedded"]; ok {
+	if _, ok := first["embedded"]; ok {
 		t.Error("child without a backing session must not appear")
 	}
-
-	cached := bySession["child-cached"]
+	cached := first["child-cached"]
 	if cached == nil {
 		t.Fatal("index-backed child missing from the batch")
 	}
@@ -93,29 +111,23 @@ func TestGetCollaborationSummariesReturnsEveryBackedChild(t *testing.T) {
 		t.Errorf("cached child total_lines = %v, want 500", cached["total_lines"])
 	}
 
-	fresh := bySession["child-fresh"]
-	if fresh == nil {
-		t.Fatal("child without a position cache was not computed in the batch")
-	}
-	if fresh["interaction_count"].(float64) < 2 || fresh["tool_count"].(float64) < 1 {
-		t.Errorf("computed child counts = %v, want at least interaction=2 tool=1", fresh)
-	}
-
-	// The computed child's positions are now in the index, so a second batch
-	// is index-only (same numbers, no rebuild).
+	// The background builder computes the missing child; the next batch is
+	// index-only and complete.
+	waitForSummaryBuilder(t, srv)
 	w2, body2 := getJSON(t, srv, "/api/sessions/root/collaboration/summaries?agent=codex", nil)
 	if w2.Code != http.StatusOK {
 		t.Fatalf("second batch status = %d: %s", w2.Code, w2.Body.String())
 	}
-	rawSummaries2, _ := body2["summaries"].([]any)
-	if len(rawSummaries2) != 2 {
-		t.Fatalf("second batch summaries = %d, want 2", len(rawSummaries2))
+	if got := body2["pending"]; got != float64(0) {
+		t.Fatalf("second batch pending = %v, want 0", got)
 	}
-	for _, raw := range rawSummaries2 {
-		entry, _ := raw.(map[string]any)
-		if entry["session_id"] == "child-fresh" && entry["tool_count"] != fresh["tool_count"] {
-			t.Errorf("second batch tool_count = %v, want stable %v", entry["tool_count"], fresh["tool_count"])
-		}
+	second := summariesBySession(t, body2)
+	fresh := second["child-fresh"]
+	if fresh == nil {
+		t.Fatal("background-built child missing from the second batch")
+	}
+	if fresh["interaction_count"].(float64) < 2 || fresh["tool_count"].(float64) < 1 {
+		t.Errorf("computed child counts = %v, want at least interaction=2 tool=1", fresh)
 	}
 }
 

@@ -733,8 +733,7 @@ func positionsRevision(sess model.Session, opts render.Options) int64 {
 // session: render events → formatter positions → semantic key-event outline,
 // merged and ordered with the shared tie-breaker, then persisted so later
 // requests at the same (revision, cols) are pure cache reads. Shared by the
-// positions endpoint and the collaboration backing-summary batch so both
-// count exactly the same position set.
+// positions endpoint and anything else that needs a stored layout.
 func (s *Server) buildPositionCache(
 	rd reader.BaseSessionReader,
 	sess *model.Session,
@@ -747,9 +746,39 @@ func (s *Server) buildPositionCache(
 	if s.DB == nil {
 		return nil, fmt.Errorf("database unavailable")
 	}
-	events, err := s.renderEventsFor(rd, id)
+	entries, totalLines, err := s.buildPositions(rd, sessDetail, id, cols, opts)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.DB.SavePositionCache(sess.AgentType, id, revision, cols, totalLines, entries); err != nil {
+		return nil, err
+	}
+	return &db.PositionCache{
+		AgentType:  sess.AgentType,
+		SessionID:  id,
+		Revision:   revision,
+		Cols:       cols,
+		TotalLines: totalLines,
+		Positions:  entries,
+	}, nil
+}
+
+// buildPositions generates one layout's positions for a session without
+// storing them: render events → formatter positions → semantic key-event
+// outline, merged and ordered with the shared tie-breaker. Callers that only
+// need derived metadata (the sub-session summary builder) use this directly so
+// background work never takes the SQLite write lock and never prunes another
+// layout's cache.
+func (s *Server) buildPositions(
+	rd reader.BaseSessionReader,
+	sessDetail *model.SessionDetail,
+	id string,
+	cols int,
+	opts render.Options,
+) ([]db.PositionEntry, int, error) {
+	events, err := s.renderEventsFor(rd, id)
+	if err != nil {
+		return nil, 0, err
 	}
 	fr := render.FormatEventsResultOpts(events, cols, opts)
 
@@ -765,7 +794,7 @@ func (s *Server) buildPositionCache(
 			if derr == nil {
 				derr = fmt.Errorf("session detail unavailable: %s", id)
 			}
-			return nil, derr
+			return nil, 0, derr
 		}
 		detail = d
 	}
@@ -800,18 +829,7 @@ func (s *Server) buildPositionCache(
 			Payload:     rp.Payload,
 		})
 	}
-
-	if err := s.DB.SavePositionCache(sess.AgentType, id, revision, cols, totalLines, entries); err != nil {
-		return nil, err
-	}
-	return &db.PositionCache{
-		AgentType:  sess.AgentType,
-		SessionID:  id,
-		Revision:   revision,
-		Cols:       cols,
-		TotalLines: totalLines,
-		Positions:  entries,
-	}, nil
+	return entries, totalLines, nil
 }
 
 func (s *Server) handleSessionPositions(w http.ResponseWriter, r *http.Request) {

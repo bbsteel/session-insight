@@ -296,7 +296,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const [backingSummaries, setBackingSummaries] = useState<Record<string, BackingSessionSummary>>({})
   const summariesKeyRef = useRef('')
   const summariesGenRef = useRef(0)
-  const summariesRetriesRef = useRef(0)
+  // Bumped to refetch the batch: when the graph revision changes, or when the
+  // server pings that background metadata is ready.
   const [summariesRetry, setSummariesRetry] = useState(0)
   useEffect(() => {
     if (collabDisplayStatus.kind !== 'ready') return
@@ -304,34 +305,23 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     const key = `${detail.root_agent_type}:${detail.root_session_id}:${detail.revision}`
     if (summariesKeyRef.current === key) return
     summariesKeyRef.current = key
-    summariesRetriesRef.current = 0
     const gen = ++summariesGenRef.current
     // No AbortController: the effect re-runs whenever the displayed graph
     // object changes, and aborting here would cancel an in-flight batch whose
     // key is still current (the re-run returns early on the same key). Stale
     // responses are dropped by the generation counter instead.
-    let retryTimer: ReturnType<typeof setTimeout> | null = null
     fetchCollaborationSummaries(detail.root_session_id, detail.root_agent_type)
       .then(res => {
         if (gen !== summariesGenRef.current) return
         const next: Record<string, BackingSessionSummary> = {}
         for (const summary of res.summaries) next[`${summary.agent_type}:${summary.session_id}`] = summary
         setBackingSummaries(next)
-        if (res.pending > 0 && summariesRetriesRef.current < 3) {
-          // Some children were not ready within the batch budget; the server
-          // keeps what it built, so one follow-up batch picks up the rest.
-          summariesRetriesRef.current += 1
-          retryTimer = setTimeout(() => {
-            if (gen !== summariesGenRef.current) return
-            summariesKeyRef.current = ''
-            setSummariesRetry(n => n + 1)
-          }, 2000)
-        }
+        // res.pending > 0 means the server queued background work and will
+        // ping collaboration_summaries_ready when it drains; no polling here.
       })
       .catch(() => {
         if (gen === summariesGenRef.current) summariesKeyRef.current = ''
       })
-    return () => { if (retryTimer) clearTimeout(retryTimer) }
   }, [collabDisplayStatus, summariesRetry])
   const targetDirectory = useMemo<TargetDirectory>(
     () => buildTargetDirectory(
@@ -883,21 +873,30 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // current state for the next ping.
   useEffect(() => {
     if (!sessionId || !collabAgentType) return
-    return watchSessionsChanged(() => {
-      const gen = ++collabGenRef.current
-      fetchCollaborationDetail(sessionId, collabAgentType, { etag: collabEtagRef.current })
-        .then((res) => {
-          if (gen !== collabGenRef.current || res === 'not-modified') return
-          collabEtagRef.current = res.etag
-          setCollabStatus({ kind: 'ready', detail: res.detail })
-        })
-        .catch((err: unknown) => {
-          if (gen !== collabGenRef.current) return
-          if (err instanceof APIError && COLLAB_TERMINAL_CODES.has(err.code)) {
-            setCollabStatus({ kind: 'error', code: err.code })
-          }
-        })
-    })
+    return watchSessionsChanged(
+      () => {
+        const gen = ++collabGenRef.current
+        fetchCollaborationDetail(sessionId, collabAgentType, { etag: collabEtagRef.current })
+          .then((res) => {
+            if (gen !== collabGenRef.current || res === 'not-modified') return
+            collabEtagRef.current = res.etag
+            setCollabStatus({ kind: 'ready', detail: res.detail })
+          })
+          .catch((err: unknown) => {
+            if (gen !== collabGenRef.current) return
+            if (err instanceof APIError && COLLAB_TERMINAL_CODES.has(err.code)) {
+              setCollabStatus({ kind: 'error', code: err.code })
+            }
+          })
+      },
+      undefined,
+      () => {
+        // The server finished background sub-session metadata: refetch the
+        // batch (index-only, cheap) instead of polling.
+        summariesKeyRef.current = ''
+        setSummariesRetry(n => n + 1)
+      },
+    )
   }, [sessionId, collabAgentType])
 
   // Track the terminal column height for the dock's max-height clamp. Runs

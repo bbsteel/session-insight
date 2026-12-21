@@ -36,6 +36,9 @@ type Server struct {
 	Readers []reader.BaseSessionReader
 	Mux     *http.ServeMux
 	events  *eventHub
+	// summaries computes missing sub-session metadata (position builds) in
+	// the background; batch requests never wait on it.
+	summaries *collaborationSummaryBuilder
 
 	// newGenerationClient is overridden by handler tests that need to verify
 	// typed model failures without starting a real provider process.
@@ -154,6 +157,11 @@ func New(database *db.DB, readers []reader.BaseSessionReader) *Server {
 			quota.ManagerOptions{},
 		),
 	}
+	s.summaries = newCollaborationSummaryBuilder(
+		collaborationSummaryWorkers,
+		s.computeBackingSummary,
+		func() { s.events.broadcast(eventCollaborationSummariesReady) },
+	)
 	// Active OpenAPI host profiles must keep parsing across restarts; a
 	// restore failure degrades to built-in parsing only and surfaces in the
 	// server log, never as a startup crash.
