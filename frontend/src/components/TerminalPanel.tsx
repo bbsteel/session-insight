@@ -2730,8 +2730,25 @@ const snapshotTerminal = () => {
         }
       }
 
-      disposeOnFirstPaint = term.onRender(() => {
-        if (visibleWritePending) dropFirstPaintOverlay()
+      disposeOnFirstPaint = term.onRender(({ start, end }) => {
+        if (visibleWritePending) {
+          dropFirstPaintOverlay()
+          return
+        }
+        // Watchdog: any render that actually painted visible buffer rows
+        // means the terminal is showing content, whatever the write-chunk
+        // accounting said — never keep the overlay up over a working
+        // terminal.
+        if (!awaitingFirstPaintRef.current || !hasWrittenOnce) return
+        const buf = term.buffer.active
+        const scanEnd = Math.min(end, start + 60)
+        for (let row = Math.max(0, start); row <= scanEnd; row++) {
+          const line = buf.getLine(row)
+          if (line && /\S/.test(line.translateToString(true))) {
+            dropFirstPaintOverlay()
+            return
+          }
+        }
       })
 
       disposeOnScroll = term.onScroll(() => {

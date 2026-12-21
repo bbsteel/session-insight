@@ -64,6 +64,9 @@ type ViewMode = 'terminal' | 'analytics'
 const MIN_TERMINAL_HEIGHT_PX = 240
 
 const COLLAB_DOCK_PREFS_KEY = 'si-collab-dock'
+// Sub-session positions prefetch throttling (see the prefetch effect).
+const PREFETCH_CONCURRENCY = 3
+const PREFETCH_IDLE_DELAY_MS = 1500
 // Bumped when the default dock mode changes: legacy unversioned prefs were
 // written on mount by the old collapsed-by-default dock, so they do not
 // express an explicit user choice. Ignoring them once lets the dock start
@@ -1889,27 +1892,63 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     // tsKinds: 时间戳选项改变布局,渲染与 positions 必须成对刷新。
   }, [sessionId, terminalCols, contentVersion, tsKinds])
 
-  // Prefetch positions for every backed sub-session as soon as the
-  // collaboration list is known, so switching to a child shows its navigation
-  // counts (messages / tool calls / key events) immediately instead of waiting
-  // for a per-session positions round trip.
+  // Prefetch positions for backed sub-sessions so switching to a child shows
+  // its navigation counts (messages / tool calls / key events) immediately
+  // instead of waiting for a per-session positions round trip.
+  //
+  // Deliberately throttled: each positions request can trigger a server-side
+  // build (render + semantic outline + SQLite write), so firing one per child
+  // simultaneously on a cold cache starves the server and stalls the session
+  // the user is actually looking at. Gates:
+  //   - only while the sub-session dock is open (or a child is open — its dock
+  //     lists the parent's children), i.e. when the user can actually click a
+  //     lane;
+  //   - after a short idle delay, so the current session's own render and
+  //     positions complete first;
+  //   - at most PREFETCH_CONCURRENCY requests in flight.
   useEffect(() => {
     if (collabDisplayStatus.kind !== 'ready' || terminalCols === null || tsKinds === null) return
+    if (!collabDockOpen && !viewingChildSession) return
     const ts = tsKinds
+    const queue: { sessionId: string; key: string }[] = []
     for (const invocation of collabDisplayStatus.detail.invocations) {
       const backing = invocation.backing_session
       if (!backing || backing.session_id === sessionId) continue
       const key = `${backing.session_id}\0${terminalCols}\0${ts}`
       if (positionsPrefetchKeysRef.current.has(key)) continue
       positionsPrefetchKeysRef.current.add(key)
-      fetchPositions(backing.session_id, terminalCols, ts)
-        .then(result => {
-          if (result.status === 'ready') positionsCacheRef.current.set(key, result.data)
-          else positionsPrefetchKeysRef.current.delete(key)
-        })
-        .catch(() => { positionsPrefetchKeysRef.current.delete(key) })
+      queue.push({ sessionId: backing.session_id, key })
     }
-  }, [collabDisplayStatus, terminalCols, tsKinds, sessionId])
+    if (queue.length === 0) return
+    let cancelled = false
+    const timers: ReturnType<typeof setTimeout>[] = []
+    let inFlight = 0
+    let next = 0
+    const pump = () => {
+      if (cancelled) return
+      while (inFlight < PREFETCH_CONCURRENCY && next < queue.length) {
+        const item = queue[next++]
+        inFlight++
+        fetchPositions(item.sessionId, terminalCols ?? 0, ts)
+          .then(result => {
+            if (result.status === 'ready') positionsCacheRef.current.set(item.key, result.data)
+            else positionsPrefetchKeysRef.current.delete(item.key)
+          })
+          .catch(() => { positionsPrefetchKeysRef.current.delete(item.key) })
+          .finally(() => {
+            inFlight--
+            pump()
+          })
+      }
+    }
+    // Let the current session's own render/positions finish before the
+    // prefetch burst starts competing for the server.
+    timers.push(setTimeout(pump, PREFETCH_IDLE_DELAY_MS))
+    return () => {
+      cancelled = true
+      for (const t of timers) clearTimeout(t)
+    }
+  }, [collabDisplayStatus, terminalCols, tsKinds, sessionId, collabDockOpen, viewingChildSession])
 
   // Translate terminal scroll events into ScrollMetrics + visibleRange so that
   // MiniMap stays in sync even though there's no DOM scroller to observe.
