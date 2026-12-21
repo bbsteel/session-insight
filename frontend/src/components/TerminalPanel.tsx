@@ -277,10 +277,18 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
   // them without re-mounting the terminal.
   const applyUserHighlightsRef = useRef<(() => void) | null>(null)
   const relocalizeTerminalRef = useRef<(() => void) | null>(null)
+  // Latest sessionId prop for the mount effect (which no longer remounts on
+  // session switch) and the in-place switch hook it installs.
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
+  const switchSessionRef = useRef<((nextSessionId: string) => void) | null>(null)
 
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
+    // Session the live buffer/effect currently belongs to; updated in place by
+    // switchSessionRef so a session switch keeps the terminal mounted.
+    let activeSessionId = sessionIdRef.current
 
     const agent = agentTypeRef.current || ""
     // Grok native TUI is very compact; use denser line height only for it
@@ -2084,7 +2092,7 @@ const snapshotTerminal = () => {
             growScrollback(expectedLinesRef.current)
             term.reset()
             await writeChunk('\x1b[3J')
-            const ansi = await streamRenderANSI(sessionId, cols, tsKinds, async chunk => {
+            const ansi = await streamRenderANSI(activeSessionId, cols, tsKinds, async chunk => {
               if (!isCurrent()) return
               streamedLineEstimate += estimateRenderedLineCount(chunk, cols)
               growScrollback(streamedLineEstimate)
@@ -2132,7 +2140,7 @@ const snapshotTerminal = () => {
           preResizeViewport = null
           const tailPinned = preResize ? preResize.tailPinned : isTailPinned()
           const anchor = preResize ? preResize.anchor : (openAtTop || tailPinned ? null : captureAnchor())
-          const ansi = await fetchRenderANSI(sessionId, cols, tsKinds, controller.signal)
+          const ansi = await fetchRenderANSI(activeSessionId, cols, tsKinds, controller.signal)
           if (!isCurrent()) return
           rawAnsi = ansi
           foldView = collapsedKeys.size > 0 ? composeFoldView(rawAnsi, foldRanges, collapsedKeys, translatorRef.current('terminal.lines')) : null
@@ -2147,6 +2155,7 @@ const snapshotTerminal = () => {
           writingContent = false
           renderInFlight = false
           finishInitialLoading()
+          removeSnapshot?.()
           const message = err instanceof Error ? err.message : String(err)
           term.write(`\x1b[31mError loading render: ${message}\x1b[0m`)
         }
@@ -2609,7 +2618,7 @@ const snapshotTerminal = () => {
           },
           refreshContent: async () => {
             if (!hasWrittenOnce || currentCols === 0) return 'unchanged'
-            const ansi = await fetchRenderANSI(sessionId, currentCols, tsKinds)
+            const ansi = await fetchRenderANSI(activeSessionId, currentCols, tsKinds)
             if (disposed || ansi === rawAnsi) return 'unchanged'
             const buf = term.buffer.active
             // Pin to bottom when already there, or when live-follow is on
@@ -2791,6 +2800,69 @@ const snapshotTerminal = () => {
         }
       }
 
+      // In-place session switch: keep the terminal (and the outgoing screen,
+      // covered by the anti-flicker snapshot) mounted while the new session's
+      // render streams in, so selecting another session never shows a blank
+      // terminal.
+      switchSessionRef.current = (nextSessionId: string) => {
+        if (disposed || nextSessionId === activeSessionId) return
+        activeSessionId = nextSessionId
+        renderAbort?.abort()
+        renderGeneration++
+        if (resizeDebounce) {
+          clearTimeout(resizeDebounce)
+          resizeDebounce = null
+        }
+        if (finishPaintTimeout) {
+          clearTimeout(finishPaintTimeout)
+          finishPaintTimeout = null
+        }
+        if (hardRepaintTimer) {
+          clearTimeout(hardRepaintTimer)
+          hardRepaintTimer = null
+        }
+        if (pendingJumpTimer) {
+          clearTimeout(pendingJumpTimer)
+          pendingJumpTimer = null
+        }
+        pendingJump = null
+        renderInFlight = false
+        foldRecomposeDeferred = false
+        // Cover the swap with a snapshot of the outgoing screen; the new
+        // session's first paint (scheduleFinishPaint) removes it.
+        if (hasWrittenOnce) snapshotTerminal()
+        rawAnsi = ''
+        foldView = null
+        foldRanges = []
+        collapsedKeys.clear()
+        defaultedKeys.clear()
+        hasWrittenOnce = false
+        writingContent = false
+        preResizeViewport = null
+        cancelSearchChrome()
+        clearSearchDecorations(false)
+        lastSearchQuery = ''
+        lastCountKey = ''
+        lastKnownCount = 0
+        lastKnownIndex = -1
+        searchIndexHint = null
+        reportSearchResults(-1, 0)
+        clearProgress()
+        clearUserHighlights()
+        clearHoverDecoration()
+        interactionMap.clear()
+        interactionValidity.clear()
+        initialLoadingFinished = false
+        onLoadingChangeRef.current?.(true)
+        pendingInitialAnchor = followOutputRef.current ? null : initialViewportAnchorRef.current
+        pendingInitialScrollLine = followOutputRef.current || pendingInitialAnchor ? null : initialScrollLineRef.current
+        openAtTop = !followOutputRef.current && pendingInitialAnchor == null && pendingInitialScrollLine == null
+        openAtTopGraceUntil = 0
+        term.reset()
+        term.write('\x1b[3J')
+        if (currentCols > 0) scheduleRender(currentCols, 0)
+      }
+
       // ResizeObserver runs before the next paint. Scheduling the initial
       // request there gives it a chance to publish the final fitted cols; if
       // layout changes later, scheduleRender aborts the stale request.
@@ -2810,7 +2882,7 @@ const snapshotTerminal = () => {
       const exitAnchor = captureAnchor()
       if (exitAnchor) {
         remountAnchorRef.current = exitAnchor
-        onSaveViewportAnchorRef.current?.(sessionId, exitAnchor)
+        onSaveViewportAnchorRef.current?.(activeSessionId, exitAnchor)
       }
       if (!initialLoadingFinished) onLoadingChangeRef.current?.(false)
       renderAbort?.abort()
@@ -2858,10 +2930,16 @@ const snapshotTerminal = () => {
       applyUserHighlightsRef.current = null
       followWakeRef.current = null
       relocalizeTerminalRef.current = null
+      switchSessionRef.current = null
       termRef.current = null
       term.dispose()
     }
-  }, [sessionId, tsKinds, terminalFont, terminalFontFamily, terminalFontSize])
+  }, [tsKinds, terminalFont, terminalFontFamily, terminalFontSize])
+
+  // Session switch: reuse the mounted terminal instead of tearing it down.
+  useEffect(() => {
+    switchSessionRef.current?.(sessionId)
+  }, [sessionId])
 
   useEffect(() => {
     translatorRef.current = t

@@ -202,6 +202,10 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // no replacement /render?cols= request is triggered by toggling it.
   const [collabStatus, setCollabStatus] = useState<CollaborationDockStatus>({ kind: 'loading' })
   const collabEtagRef = useRef<string | null>(null)
+  // Session whose collaboration graph was prefetched alongside its detail:
+  // lets the session-swap commit carry the dock graph too, with no loading
+  // flash between sessions.
+  const collabPrefetchedSessionRef = useRef<string>('')
   // Generation counter: the last-started request always wins, so an
   // out-of-order live ping can never clobber newer data.
   const collabGenRef = useRef(0)
@@ -311,6 +315,13 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         onSelect?.(id, agentType)
         return
       }
+      if (collabDisplayStatus.kind === 'ready' && collabDisplayStatus.detail.root_session_id === sessionId) {
+        setParentCollab({
+          key: `${collabDisplayStatus.detail.root_agent_type}:${collabDisplayStatus.detail.root_session_id}`,
+          state: 'ready',
+          detail: collabDisplayStatus.detail,
+        })
+      }
       setChildContext({
         childId: id,
         childAgentType: agentType,
@@ -320,7 +331,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       })
       onSelect?.(id, agentType)
     },
-    [sessionId, session, onSelect, viewingChildSession, childContext],
+    [sessionId, session, onSelect, viewingChildSession, childContext, collabDisplayStatus],
   )
   const currentChildInvocationId = useMemo(
     () => (viewingChildSession && collabDisplayStatus.kind === 'ready' && sessionId
@@ -789,11 +800,17 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const collabAgentType = session && session.id === sessionId ? session.agent_type : null
   useEffect(() => {
     const gen = ++collabGenRef.current
-    collabEtagRef.current = null
     if (!sessionId || !collabAgentType) {
-      setCollabStatus({ kind: 'loading' })
+      // Keep the outgoing session's state while the next session detail is
+      // still loading: the outgoing view is still on screen and the swap
+      // commit carries the prefetched graph.
       return
     }
+    if (collabPrefetchedSessionRef.current === sessionId) {
+      collabPrefetchedSessionRef.current = ''
+      return
+    }
+    collabEtagRef.current = null
     const ctrl = new AbortController()
     setCollabStatus({ kind: 'loading' })
     fetchCollaborationDetail(sessionId, collabAgentType, { signal: ctrl.signal })
@@ -845,9 +862,16 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     return () => ro.disconnect()
   }, [sessionId, session?.id])
 
-  useEffect(() => {
-    collabHadDataRef.current = false
-  }, [sessionId])
+  const displayedSessionId = session?.id ?? null
+  // Reset the "session had confirmed collaboration data" latch in the same
+  // render that swaps the displayed session (not on sessionId change, which
+  // happens while the outgoing view is still on screen), so a new session
+  // without sub-sessions hides the dock without a one-frame empty flash.
+  const collabHadDataSessionRef = useRef<string | null>(null)
+  if (displayedSessionId !== collabHadDataSessionRef.current) {
+    collabHadDataSessionRef.current = displayedSessionId
+    collabHadDataRef.current = collabStatus.kind === 'ready' && !isGraphEmpty(collabStatus.detail)
+  }
   useEffect(() => {
     if (collabAvailable) collabHadDataRef.current = true
   }, [collabAvailable])
@@ -1013,12 +1037,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       })
     }
     prevSessionIdRef.current = sessionId
-    const saved = sessionId ? sessionViewMemoryRef.current.get(sessionId) : undefined
-    autoFollowSessionRef.current = saved?.wasLive ? sessionId : null
-    setFollowOutput(saved?.wasLive ? saved.follow : false)
-    setRestoreScrollLine(saved?.viewportLine ?? null)
-    setRestoreViewportAnchor(saved?.viewportAnchor ?? null)
-    setTerminalLoading(true)
   }, [sessionId])
   // The id guard keeps the previous session's detail from leaking its
   // liveness into the header/follow state while the new session loads.
@@ -1748,18 +1766,55 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
 
   useEffect(() => {
     if (!sessionId) { setSession(null); setEdits([]); return }
-    visibleRangeRef.current = undefined
-    jumpBaseRef.current = 0
-    lastColsRef.current = null
-    setTerminalCols(null)
-    setPositionsData(null)
-    setPositionsBuilding(false)
-    clearTimeout(pollTimerRef.current)
     setLoading(true)
+    let cancelled = false
+    const ctrl = new AbortController()
     fetchSession(sessionId)
-      .then(data => { setSession(data) })
+      .then(async data => {
+        if (cancelled) return
+        // Prefetch the collaboration graph so the session swap commit carries
+        // the dock state too (no loading flash while selecting a session).
+        type Prefetched = { detail: CollaborationDetailResponse; etag: string | null } | { error: string }
+        let prefetched: Prefetched | null = null
+        try {
+          const res = await fetchCollaborationDetail(sessionId, data.agent_type, { signal: ctrl.signal })
+          if (cancelled) return
+          if (res !== 'not-modified') prefetched = { detail: res.detail, etag: res.etag }
+        } catch (err) {
+          if (cancelled) return
+          prefetched = { error: err instanceof APIError ? err.code : 'request_failed' }
+        }
+        if (cancelled) return
+        // Reset view state in the same commit as the session swap so the
+        // outgoing view stays untouched until the new one is ready.
+        visibleRangeRef.current = undefined
+        jumpBaseRef.current = 0
+        lastColsRef.current = null
+        clearTimeout(pollTimerRef.current)
+        setPositionsData(null)
+        setPositionsBuilding(false)
+        setTerminalCols(null)
+        // Restore the incoming session's view memory in the swap commit so the
+        // outgoing view stays untouched until the new session is ready.
+        const saved = sessionViewMemoryRef.current.get(sessionId)
+        autoFollowSessionRef.current = saved?.wasLive ? sessionId : null
+        setFollowOutput(saved?.wasLive ? saved.follow : false)
+        setRestoreScrollLine(saved?.viewportLine ?? null)
+        setRestoreViewportAnchor(saved?.viewportAnchor ?? null)
+        setTerminalLoading(true)
+        if (prefetched && 'detail' in prefetched) {
+          collabPrefetchedSessionRef.current = sessionId
+          collabEtagRef.current = prefetched.etag
+          setCollabStatus({ kind: 'ready', detail: prefetched.detail })
+        } else if (prefetched && 'error' in prefetched) {
+          collabPrefetchedSessionRef.current = sessionId
+          setCollabStatus({ kind: 'error', code: prefetched.error })
+        }
+        setSession(data)
+      })
       .catch(console.error)
-      .finally(() => setLoading(false))
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true; ctrl.abort() }
   }, [sessionId])
 
   useEffect(() => {
