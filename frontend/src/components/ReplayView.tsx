@@ -64,6 +64,11 @@ type ViewMode = 'terminal' | 'analytics'
 const MIN_TERMINAL_HEIGHT_PX = 240
 
 const COLLAB_DOCK_PREFS_KEY = 'si-collab-dock'
+// Bumped when the default dock mode changes: legacy unversioned prefs were
+// written on mount by the old collapsed-by-default dock, so they do not
+// express an explicit user choice. Ignoring them once lets the dock start
+// closed for existing profiles; opening it writes the current version.
+const COLLAB_DOCK_PREFS_VERSION = 2
 
 type CollabDockMode = 'closed' | 'collapsed' | 'expanded'
 
@@ -72,7 +77,8 @@ function readCollabDockPrefs(): { mode: CollabDockMode; height: number; autoFit:
   try {
     const raw = window.localStorage.getItem(COLLAB_DOCK_PREFS_KEY)
     if (!raw) return fallback
-    const parsed = JSON.parse(raw) as { mode?: unknown; height?: unknown; autoFit?: unknown }
+    const parsed = JSON.parse(raw) as { v?: unknown; mode?: unknown; height?: unknown; autoFit?: unknown }
+    if (parsed.v !== COLLAB_DOCK_PREFS_VERSION) return fallback
     const mode: CollabDockMode =
       parsed.mode === 'closed' || parsed.mode === 'collapsed' || parsed.mode === 'expanded' ? parsed.mode : fallback.mode
     const height =
@@ -90,7 +96,10 @@ function readCollabDockPrefs(): { mode: CollabDockMode; height: number; autoFit:
 
 function writeCollabDockPrefs(mode: CollabDockMode, height: number, autoFit: boolean) {
   try {
-    window.localStorage.setItem(COLLAB_DOCK_PREFS_KEY, JSON.stringify({ mode, height, autoFit }))
+    window.localStorage.setItem(
+      COLLAB_DOCK_PREFS_KEY,
+      JSON.stringify({ v: COLLAB_DOCK_PREFS_VERSION, mode, height, autoFit }),
+    )
   } catch {
     // localStorage unavailable — prefs are best-effort.
   }
@@ -412,6 +421,15 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // 时间戳前缀设置(后端 ts 渲染参数);null = 设置未加载,先不挂终端,
   // 避免渲染与 positions 用了不同的 ts 导致行号错位。
   const [tsKinds, setTsKinds] = useState<string | null>(null)
+  const terminalColsRef = useRef<number | null>(null)
+  terminalColsRef.current = terminalCols
+  const tsKindsRef = useRef<string | null>(null)
+  tsKindsRef.current = tsKinds
+  // Prefetched child-session positions (sub-session list load → all children
+  // at once), keyed by sessionId + cols + tsKinds. Consumed on session swap so
+  // the toolbar navigation counts are available immediately.
+  const positionsCacheRef = useRef(new Map<string, PositionsResponse>())
+  const positionsPrefetchKeysRef = useRef(new Set<string>())
   const [bookmarkBusy, setBookmarkBusy] = useState(false)
   const [bookmarkError, setBookmarkError] = useState<string | null>(null)
   const [noteEditorOpen, setNoteEditorOpen] = useState(false)
@@ -1789,11 +1807,23 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         // outgoing view stays untouched until the new one is ready.
         visibleRangeRef.current = undefined
         jumpBaseRef.current = 0
-        lastColsRef.current = null
         clearTimeout(pollTimerRef.current)
-        setPositionsData(null)
+        const prefetchCols = terminalColsRef.current
+        const prefetchKey = prefetchCols !== null ? `${sessionId}\0${prefetchCols}\0${tsKindsRef.current ?? ''}` : ''
+        const prefetchedPositions = prefetchKey ? positionsCacheRef.current.get(prefetchKey) : undefined
+        if (prefetchedPositions && prefetchCols !== null) {
+          // Positions were prefetched with the sub-session list: reuse them in
+          // the swap commit so counts/folds/minimap render without waiting.
+          positionsCacheRef.current.delete(prefetchKey)
+          lastColsRef.current = prefetchCols
+          setTerminalCols(prefetchCols)
+          setPositionsData(prefetchedPositions)
+        } else {
+          lastColsRef.current = null
+          setTerminalCols(null)
+          setPositionsData(null)
+        }
         setPositionsBuilding(false)
-        setTerminalCols(null)
         // Restore the incoming session's view memory in the swap commit so the
         // outgoing view stays untouched until the new session is ready.
         const saved = sessionViewMemoryRef.current.get(sessionId)
@@ -1858,6 +1888,28 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     // under the new revision, so refetch (202-polling included).
     // tsKinds: 时间戳选项改变布局,渲染与 positions 必须成对刷新。
   }, [sessionId, terminalCols, contentVersion, tsKinds])
+
+  // Prefetch positions for every backed sub-session as soon as the
+  // collaboration list is known, so switching to a child shows its navigation
+  // counts (messages / tool calls / key events) immediately instead of waiting
+  // for a per-session positions round trip.
+  useEffect(() => {
+    if (collabDisplayStatus.kind !== 'ready' || terminalCols === null || tsKinds === null) return
+    const ts = tsKinds
+    for (const invocation of collabDisplayStatus.detail.invocations) {
+      const backing = invocation.backing_session
+      if (!backing || backing.session_id === sessionId) continue
+      const key = `${backing.session_id}\0${terminalCols}\0${ts}`
+      if (positionsPrefetchKeysRef.current.has(key)) continue
+      positionsPrefetchKeysRef.current.add(key)
+      fetchPositions(backing.session_id, terminalCols, ts)
+        .then(result => {
+          if (result.status === 'ready') positionsCacheRef.current.set(key, result.data)
+          else positionsPrefetchKeysRef.current.delete(key)
+        })
+        .catch(() => { positionsPrefetchKeysRef.current.delete(key) })
+    }
+  }, [collabDisplayStatus, terminalCols, tsKinds, sessionId])
 
   // Translate terminal scroll events into ScrollMetrics + visibleRange so that
   // MiniMap stays in sync even though there's no DOM scroller to observe.
