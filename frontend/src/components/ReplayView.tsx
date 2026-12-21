@@ -68,7 +68,7 @@ const COLLAB_DOCK_PREFS_KEY = 'si-collab-dock'
 type CollabDockMode = 'closed' | 'collapsed' | 'expanded'
 
 function readCollabDockPrefs(): { mode: CollabDockMode; height: number; autoFit: boolean } {
-  const fallback = { mode: 'collapsed' as CollabDockMode, height: DEFAULT_DOCK_HEIGHT_PX, autoFit: true }
+  const fallback = { mode: 'closed' as CollabDockMode, height: DEFAULT_DOCK_HEIGHT_PX, autoFit: true }
   try {
     const raw = window.localStorage.getItem(COLLAB_DOCK_PREFS_KEY)
     if (!raw) return fallback
@@ -229,33 +229,55 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const viewingChildSession = Boolean(childContext && sessionId === childContext.childId)
   // Collaboration graph of the parent session while a child is open: the
   // child itself has no graph, but the sub-session list and `target:` links
-  // still belong to the parent's graph (siblings and `/root`).
-  const [parentCollabDetail, setParentCollabDetail] = useState<CollaborationDetailResponse | null>(null)
-  const [parentCollabState, setParentCollabState] = useState<'loading' | 'ready' | 'error'>('loading')
+  // still belong to the parent's graph (siblings and `/root`). Cached by
+  // parent key so switching between siblings (or returning to the parent)
+  // never drops the graph and flashes the dock.
+  const parentCollabSessionId = viewingChildSession && childContext ? childContext.parentId : null
+  const parentCollabAgentType = viewingChildSession && childContext ? childContext.parentAgentType : null
+  const [parentCollab, setParentCollab] = useState<{
+    key: string
+    state: 'loading' | 'ready' | 'error'
+    detail: CollaborationDetailResponse | null
+  }>({ key: '', state: 'loading', detail: null })
+  const parentCollabRef = useRef(parentCollab)
+  parentCollabRef.current = parentCollab
   useEffect(() => {
-    setParentCollabDetail(null)
-    setParentCollabState('loading')
-    if (!viewingChildSession || !childContext) return
+    if (!parentCollabSessionId || !parentCollabAgentType) return
+    const key = `${parentCollabAgentType}:${parentCollabSessionId}`
+    const cached = parentCollabRef.current
+    if (cached.key === key && (cached.state === 'ready' || cached.state === 'error')) return
     let cancelled = false
     const ctrl = new AbortController()
-    fetchCollaborationDetail(childContext.parentId, childContext.parentAgentType, { signal: ctrl.signal })
+    setParentCollab({ key, state: 'loading', detail: null })
+    fetchCollaborationDetail(parentCollabSessionId, parentCollabAgentType, { signal: ctrl.signal })
       .then(result => {
         if (cancelled || result === 'not-modified') return
-        setParentCollabDetail(result.detail)
-        setParentCollabState('ready')
+        setParentCollab({ key, state: 'ready', detail: result.detail })
       })
-      .catch(() => { if (!cancelled) setParentCollabState('error') })
+      .catch(() => { if (!cancelled) setParentCollab({ key, state: 'error', detail: null }) })
     return () => { cancelled = true; ctrl.abort() }
-  }, [viewingChildSession, childContext])
+  }, [parentCollabSessionId, parentCollabAgentType])
   // The dock and `target:` links keep showing the sub-session list while a
-  // child session is open, sourced from the parent's collaboration graph.
+  // child session is open, sourced from the parent's collaboration graph. The
+  // cached parent graph also bridges the parent view while its own detail is
+  // still loading after returning from a child, so the dock stays mounted.
   const collabDisplayStatus = useMemo<CollaborationDockStatus>(() => {
     if (collabStatus.kind === 'ready') return collabStatus
-    if (!viewingChildSession) return collabStatus
-    if (parentCollabState === 'ready' && parentCollabDetail) return { kind: 'ready', detail: parentCollabDetail }
-    if (parentCollabState === 'error') return { kind: 'error', code: 'request_failed' }
-    return { kind: 'loading' }
-  }, [collabStatus, viewingChildSession, parentCollabState, parentCollabDetail])
+    if (viewingChildSession) {
+      if (parentCollab.state === 'ready' && parentCollab.detail) return { kind: 'ready', detail: parentCollab.detail }
+      if (parentCollab.state === 'error') return { kind: 'error', code: 'request_failed' }
+      return { kind: 'loading' }
+    }
+    if (
+      parentCollab.state === 'ready'
+      && parentCollab.detail
+      && sessionId
+      && parentCollab.detail.root_session_id === sessionId
+    ) {
+      return { kind: 'ready', detail: parentCollab.detail }
+    }
+    return collabStatus
+  }, [collabStatus, viewingChildSession, parentCollab, sessionId])
   const targetDirectory = useMemo<TargetDirectory>(
     () => buildTargetDirectory(
       collabDisplayStatus.kind === 'ready' ? collabDisplayStatus.detail : null,
@@ -301,10 +323,12 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     [sessionId, session, onSelect, viewingChildSession, childContext],
   )
   const currentChildInvocationId = useMemo(
-    () => (viewingChildSession && collabDisplayStatus.kind === 'ready' && sessionId && session && session.id === sessionId
-      ? backingInvocationIdForSession(collabDisplayStatus.detail, session.agent_type, sessionId)
+    () => (viewingChildSession && collabDisplayStatus.kind === 'ready' && sessionId
+      // Match by backing session id alone: during the switch the session
+      // detail may still be the outgoing one, and the lane must not flicker.
+      ? backingInvocationIdForSession(collabDisplayStatus.detail, '', sessionId)
       : null),
-    [viewingChildSession, collabDisplayStatus, sessionId, session],
+    [viewingChildSession, collabDisplayStatus, sessionId],
   )
   const collabDockOpen = collabMode !== 'closed'
   const collabAvailable = collabDisplayStatus.kind === 'ready' && !isGraphEmpty(collabDisplayStatus.detail)
@@ -1825,7 +1849,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     </main>
   )
 
-  if (loading) return (
+  if (loading && !session) return (
     <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)]">
       <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
       <div className="p-4 space-y-3">{Array.from({ length: 3 }).map((_, i) => (
@@ -2427,9 +2451,11 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
           )}
           {collabDockOpen && (collabAvailable || collabHadDataRef.current) && (
             <CollaborationDock
-              // Remount per session so the previous session's lanes and
-              // selection never flash into the next session.
-              key={sessionId}
+              // Keep the dock mounted across parent ↔ child ↔ sibling switches
+              // (same root graph) so the sub-session list never flashes.
+              key={collabDisplayStatus.kind === 'ready'
+                ? `${collabDisplayStatus.detail.root_agent_type}:${collabDisplayStatus.detail.root_session_id}`
+                : sessionId}
               status={collabDisplayStatus}
               mode={collabMode === 'collapsed' ? 'collapsed' : 'expanded'}
               heightPx={collabEffectiveHeight}

@@ -108,6 +108,11 @@ export default function CollaborationDock({
   const peakParallel = useMemo(() => (detail && mode === 'collapsed' ? peakConcurrentChildren(detail) : 0), [detail, mode])
 
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedInvocationId ?? null)
+  // The dock stays mounted across child-session switches, so follow the open
+  // backing session instead of relying on a per-session remount.
+  useEffect(() => {
+    setSelectedId(initialSelectedInvocationId ?? null)
+  }, [initialSelectedInvocationId])
   const [invocationMissing, setInvocationMissing] = useState(false)
 
   // A live re-index can drop the selected invocation: clear the selection and
