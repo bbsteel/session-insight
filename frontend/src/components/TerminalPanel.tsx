@@ -224,6 +224,15 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
   // Chinese falls back to a system font whose advance isn't exactly 2 cells),
   // so we surface a dismissible hint. WebGL users never see it.
   const [webglDegraded, setWebglDegraded] = useState(false)
+  // True until the session's first content has been written to the terminal.
+  // Drives a loading overlay so a cold open (or a switch from a session with
+  // no terminal) shows an explicit loading state instead of a blank
+  // background-colored area. Session switches with an existing terminal keep
+  // the previous content under the anti-flicker snapshot instead.
+  const [awaitingFirstPaint, setAwaitingFirstPaint] = useState(true)
+  // Ref mirror read inside the mount effect's write callbacks (the state
+  // itself would be stale there).
+  const awaitingFirstPaintRef = useRef(true)
   const [warnDismissed, setWarnDismissed] = useState(
     () => localStorage.getItem('si-webgl-warn-dismissed') === '1',
   )
@@ -322,6 +331,28 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       ensureTerminalScrollback(term, Math.max(neededLines, expectedLinesRef.current))
     }
 
+    // True when s carries characters the terminal will actually draw (ANSI
+    // control sequences and whitespace don't paint anything visible). Built
+    // through the RegExp constructor so lint's no-control-regex (regex
+    // literals) does not fire.
+    // String.fromCharCode(27) keeps the ESC byte out of a regex literal so
+    // lint's no-control-regex rule (which also inspects RegExp constructor
+    // calls with statically known patterns) stays quiet.
+    const esc = String.fromCharCode(27)
+    const ansiSequenceRe = new RegExp(esc + '\\[[0-9;?]*[a-zA-Z]', 'g')
+    const hasVisibleText = (s: string) => /\S/.test(s.replace(ansiSequenceRe, ''))
+    // Set when a write carried visible text; the overlay is dropped by the
+    // NEXT onRender — i.e. only after xterm has actually painted that text —
+    // so the buffer DOM can never be revealed blank.
+    let visibleWritePending = false
+    const dropFirstPaintOverlay = () => {
+      visibleWritePending = false
+      if (!awaitingFirstPaintRef.current) return
+      awaitingFirstPaintRef.current = false
+      setAwaitingFirstPaint(false)
+    }
+
+    let disposeOnFirstPaint: { dispose(): void } | null = null
     let disposeOnScroll: { dispose(): void } | null = null
     let disposeOnSelectionChange: { dispose(): void } | null = null
     // DPR-change watcher is created inside the font-ready then() but torn
@@ -1385,8 +1416,18 @@ const snapshotTerminal = () => {
       let snap: HTMLElement
       try {
         snap = screen.cloneNode(true) as HTMLElement
-        // Canvas pixels (canvas/webgl renderers) don't survive cloneNode;
-        // copy them explicitly. No-op under the DOM renderer.
+        // The clone only ever shows the container-sized window at the top of
+        // the wrapper (overflow:hidden), so trim the cloned buffer rows to the
+        // visible viewport plus a small margin: cloning a 20k+ row DOM buffer
+        // stalls the main thread long enough to starve an in-flight render
+        // stream. Canvas pixels (canvas/webgl renderers) don't survive
+        // cloneNode; copy them explicitly. No-op under the DOM renderer.
+        const snapRows = snap.querySelector('.xterm-rows')
+        if (snapRows) {
+          const keep = term.buffer.active.viewportY + term.rows + 40
+          while (snapRows.childElementCount > keep) snapRows.lastElementChild?.remove()
+        }
+        snap.querySelector('.xterm-helper-textarea')?.remove()
         const srcCanvases = screen.querySelectorAll('canvas')
         const dstCanvases = snap.querySelectorAll('canvas')
         srcCanvases.forEach((src, i) => {
@@ -1629,6 +1670,7 @@ const snapshotTerminal = () => {
           }
           hasWrittenOnce = true
           finishInitialLoading()
+          if (hasVisibleText(wroteText)) visibleWritePending = true
           scanBuffer()
           injectFoldRows()
           injectProgressRow()
@@ -2043,6 +2085,7 @@ const snapshotTerminal = () => {
       const finalizeInitialStream = (generation: number) => {
         hasWrittenOnce = true
         finishInitialLoading()
+        dropFirstPaintOverlay()
         scanBuffer()
         injectFoldRows()
         injectProgressRow()
@@ -2106,6 +2149,12 @@ const snapshotTerminal = () => {
                   cols,
                 })
               }
+              // Reveal the buffer only once visible text exists (the first
+              // chunks can be pure ANSI setup) AND xterm has rendered it: the
+              // overlay is dropped from the onRender hook below.
+              if (awaitingFirstPaintRef.current && hasVisibleText(chunk)) {
+                visibleWritePending = true
+              }
               // xterm parks at the tail while large writes arrive. Keep the
               // first screen visible so streaming improves perceived load.
               if (openAtTop) term.scrollToLine(0)
@@ -2155,6 +2204,7 @@ const snapshotTerminal = () => {
           writingContent = false
           renderInFlight = false
           finishInitialLoading()
+          dropFirstPaintOverlay()
           removeSnapshot?.()
           const message = err instanceof Error ? err.message : String(err)
           term.write(`\x1b[31mError loading render: ${message}\x1b[0m`)
@@ -2680,6 +2730,10 @@ const snapshotTerminal = () => {
         }
       }
 
+      disposeOnFirstPaint = term.onRender(() => {
+        if (visibleWritePending) dropFirstPaintOverlay()
+      })
+
       disposeOnScroll = term.onScroll(() => {
         // User (or intentional programmatic) scroll away from the top ends
         // open-at-top mode. Ignore mid-rewrite scrolls and the short grace
@@ -2829,8 +2883,12 @@ const snapshotTerminal = () => {
         renderInFlight = false
         foldRecomposeDeferred = false
         // Cover the swap with a snapshot of the outgoing screen; the new
-        // session's first paint (scheduleFinishPaint) removes it.
+        // session's first paint (scheduleFinishPaint) removes it. If the
+        // snapshot could not be taken, fall back to the loading overlay so
+        // the swap never exposes a blank background-colored terminal.
         if (hasWrittenOnce) snapshotTerminal()
+        awaitingFirstPaintRef.current = removeSnapshot === null
+        setAwaitingFirstPaint(awaitingFirstPaintRef.current)
         rawAnsi = ''
         foldView = null
         foldRanges = []
@@ -2891,6 +2949,7 @@ const snapshotTerminal = () => {
       if (finishPaintTimeout) clearTimeout(finishPaintTimeout)
       if (hardRepaintTimer) clearTimeout(hardRepaintTimer)
       observer?.disconnect()
+      disposeOnFirstPaint?.dispose()
       disposeOnScroll?.dispose()
       disposeOnSelectionChange?.dispose()
       if (dprWatcher && onDprChange) {
@@ -2984,7 +3043,36 @@ const snapshotTerminal = () => {
   }
 
   return (
-    <div style={{ flex: 1, overflow: 'hidden', background: terminalTheme(isDark).background, display: 'flex', flexDirection: 'column' }}>
+    <div style={{ flex: 1, overflow: 'hidden', background: terminalTheme(isDark).background, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+      {awaitingFirstPaint && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 6,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            background: terminalTheme(isDark).background,
+            color: terminalTheme(isDark).foreground,
+          }}
+          data-testid="terminal-loading-overlay"
+        >
+          <span
+            className="animate-spin"
+            style={{
+              width: 16,
+              height: 16,
+              borderRadius: '50%',
+              border: '2px solid currentColor',
+              borderTopColor: 'transparent',
+            }}
+            aria-hidden="true"
+          />
+          <span style={{ fontSize: 'var(--text-nav-size)' }}>{t('replay.statusLoading')}</span>
+        </div>
+      )}
       {webglDegraded && !warnDismissed && (
         <div
           style={{
