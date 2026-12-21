@@ -551,7 +551,7 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 				// agent_message already covers assistant text; response_item
 				// assistant blocks would duplicate it.
 			case "function_call":
-				input := parseArguments(p.Arguments)
+				input := maskEncryptedArgumentValues(parseArguments(p.Arguments))
 				if p.Name == "wait" {
 					if cellID, _ := input["cell_id"].(string); cellID != "" {
 						if task, ok := cellTasks[cellID]; ok {
@@ -622,6 +622,7 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 				}
 				name, input = unwrapApplyPatchExec(name, input)
 				name, toolInput := summarizeExecInput(name, input)
+				toolInput = maskEncryptedArgumentValues(toolInput)
 				summary := ""
 				if name == "exec" {
 					if cmd, ok := toolInput["command"].(string); ok {
@@ -811,4 +812,45 @@ func parseArguments(args string) map[string]any {
 		return map[string]any{"args": args}
 	}
 	return result
+}
+
+// codexEncryptedValueRe matches the opaque encrypted payloads Codex records in
+// rollout files (collaboration message bodies, reasoning content). They are
+// Fernet tokens produced by the model provider: the key never exists on this
+// machine, so the ciphertext is unreadable and only clutters the replay.
+var codexEncryptedValueRe = regexp.MustCompile(`^gAAAAA[A-Za-z0-9_-]{20,}={0,2}$`)
+
+// codexEncryptedValuePlaceholder stands in for an encrypted payload Codex
+// recorded but did not write in plaintext.
+const codexEncryptedValuePlaceholder = "[encrypted content]"
+
+// maskEncryptedArgumentValues replaces encrypted string values in tool
+// arguments with a readable placeholder so tool summaries, input boxes, and
+// the search index never surface raw ciphertext.
+func maskEncryptedArgumentValues(input map[string]any) map[string]any {
+	for key, value := range input {
+		input[key] = maskEncryptedValue(value)
+	}
+	return input
+}
+
+func maskEncryptedValue(value any) any {
+	switch typed := value.(type) {
+	case string:
+		if codexEncryptedValueRe.MatchString(typed) {
+			return codexEncryptedValuePlaceholder
+		}
+		return typed
+	case map[string]any:
+		for key, child := range typed {
+			typed[key] = maskEncryptedValue(child)
+		}
+		return typed
+	case []any:
+		for i, child := range typed {
+			typed[i] = maskEncryptedValue(child)
+		}
+		return typed
+	}
+	return value
 }
