@@ -729,6 +729,109 @@ func positionsRevision(sess model.Session, opts render.Options) int64 {
 	return render.PositionsRevision(sess, opts)
 }
 
+// buildPositionCache generates and stores one layout's positions for a
+// session: render events → formatter positions → semantic key-event outline,
+// merged and ordered with the shared tie-breaker, then persisted so later
+// requests at the same (revision, cols) are pure cache reads. Shared by the
+// positions endpoint and anything else that needs a stored layout.
+func (s *Server) buildPositionCache(
+	rd reader.BaseSessionReader,
+	sess *model.Session,
+	sessDetail *model.SessionDetail,
+	id string,
+	cols int,
+	opts render.Options,
+	revision int64,
+) (*db.PositionCache, error) {
+	if s.DB == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	entries, totalLines, err := s.buildPositions(rd, sessDetail, id, cols, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.DB.SavePositionCache(sess.AgentType, id, revision, cols, totalLines, entries); err != nil {
+		return nil, err
+	}
+	return &db.PositionCache{
+		AgentType:  sess.AgentType,
+		SessionID:  id,
+		Revision:   revision,
+		Cols:       cols,
+		TotalLines: totalLines,
+		Positions:  entries,
+	}, nil
+}
+
+// buildPositions generates one layout's positions for a session without
+// storing them: render events → formatter positions → semantic key-event
+// outline, merged and ordered with the shared tie-breaker. Callers that only
+// need derived metadata (the sub-session summary builder) use this directly so
+// background work never takes the SQLite write lock and never prunes another
+// layout's cache.
+func (s *Server) buildPositions(
+	rd reader.BaseSessionReader,
+	sessDetail *model.SessionDetail,
+	id string,
+	cols int,
+	opts render.Options,
+) ([]db.PositionEntry, int, error) {
+	events, err := s.renderEventsFor(rd, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	fr := render.FormatEventsResultOpts(events, cols, opts)
+
+	// The semantic outline also uses session-detail facts; when the
+	// meta fast path was taken above, fetch the detail lazily — only
+	// the cache-miss build path pays for it. A failure here means the
+	// session became unreadable mid-request; fail the build rather
+	// than degrade to a detail-less outline.
+	detail := sessDetail
+	if detail == nil {
+		d, derr := rd.GetSession(id)
+		if derr != nil || d == nil {
+			if derr == nil {
+				derr = fmt.Errorf("session detail unavailable: %s", id)
+			}
+			return nil, 0, derr
+		}
+		detail = d
+	}
+
+	// Merge the sparse key-event outline into the core positions and order
+	// the combined set with the shared tie-breaker.
+	outline, ostats := render.BuildSemanticOutline(render.SemanticOutlineInput{
+		Events:        events,
+		Detail:        detail,
+		CorePositions: fr.Positions,
+	})
+	rpositions := append(fr.Positions, outline...)
+	render.SortPositions(rpositions)
+	if ostats.Emitted > 0 || ostats.SkippedNoLanding > 0 {
+		log.Printf("positions build %s: outline candidates=%d emitted=%d skipped_no_landing=%d by_category=%v",
+			id, ostats.Candidates, ostats.Emitted, ostats.SkippedNoLanding, ostats.ByCategory)
+	}
+
+	// TotalLines is the formatter's exact line-tracker result — output
+	// after the last marker counts too.
+	totalLines := fr.TotalLines
+	entries := make([]db.PositionEntry, 0, len(rpositions))
+	for _, rp := range rpositions {
+		entries = append(entries, db.PositionEntry{
+			PositionKey: rp.PositionKey,
+			Kind:        rp.Kind,
+			TurnIndex:   rp.TurnIndex,
+			LineStart:   rp.LineStart,
+			LineEnd:     rp.LineEnd,
+			Label:       rp.Label,
+			Severity:    rp.Severity,
+			Payload:     rp.Payload,
+		})
+	}
+	return entries, totalLines, nil
+}
+
 func (s *Server) handleSessionPositions(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -794,80 +897,9 @@ func (s *Server) handleSessionPositions(w http.ResponseWriter, r *http.Request) 
 	}
 	ch := make(chan buildResult, 1)
 
-	// Capture for goroutine (avoids closing over loop variable).
-	agentType := sess.AgentType
-	dbRef := s.DB
-
 	go func() {
-		events, err := s.renderEventsFor(foundReader, id)
-		if err != nil {
-			ch <- buildResult{err: err}
-			return
-		}
-		fr := render.FormatEventsResultOpts(events, cols, opts)
-
-		// The semantic outline also uses session-detail facts; when the
-		// meta fast path was taken above, fetch the detail lazily — only
-		// the cache-miss build path pays for it. A failure here means the
-		// session became unreadable mid-request; fail the build rather
-		// than degrade to a detail-less outline.
-		detail := sessDetail
-		if detail == nil {
-			d, derr := foundReader.GetSession(id)
-			if derr != nil || d == nil {
-				if derr == nil {
-					derr = fmt.Errorf("session detail unavailable: %s", id)
-				}
-				ch <- buildResult{err: derr}
-				return
-			}
-			detail = d
-		}
-
-		// Merge the sparse key-event outline into the core positions and order
-		// the combined set with the shared tie-breaker.
-		outline, ostats := render.BuildSemanticOutline(render.SemanticOutlineInput{
-			Events:        events,
-			Detail:        detail,
-			CorePositions: fr.Positions,
-		})
-		rpositions := append(fr.Positions, outline...)
-		render.SortPositions(rpositions)
-		if ostats.Emitted > 0 || ostats.SkippedNoLanding > 0 {
-			log.Printf("positions build %s: outline candidates=%d emitted=%d skipped_no_landing=%d by_category=%v",
-				id, ostats.Candidates, ostats.Emitted, ostats.SkippedNoLanding, ostats.ByCategory)
-		}
-
-		// TotalLines is the formatter's exact line-tracker result — output
-		// after the last marker counts too.
-		totalLines := fr.TotalLines
-		entries := make([]db.PositionEntry, 0, len(rpositions))
-		for _, rp := range rpositions {
-			entries = append(entries, db.PositionEntry{
-				PositionKey: rp.PositionKey,
-				Kind:        rp.Kind,
-				TurnIndex:   rp.TurnIndex,
-				LineStart:   rp.LineStart,
-				LineEnd:     rp.LineEnd,
-				Label:       rp.Label,
-				Severity:    rp.Severity,
-				Payload:     rp.Payload,
-			})
-		}
-
-		if err := dbRef.SavePositionCache(agentType, id, revision, cols, totalLines, entries); err != nil {
-			ch <- buildResult{err: err}
-			return
-		}
-		cached := &db.PositionCache{
-			AgentType:  agentType,
-			SessionID:  id,
-			Revision:   revision,
-			Cols:       cols,
-			TotalLines: totalLines,
-			Positions:  entries,
-		}
-		ch <- buildResult{cache: cached}
+		cached, err := s.buildPositionCache(foundReader, sess, sessDetail, id, cols, opts, revision)
+		ch <- buildResult{cache: cached, err: err}
 	}()
 
 	timer := time.NewTimer(1500 * time.Millisecond)

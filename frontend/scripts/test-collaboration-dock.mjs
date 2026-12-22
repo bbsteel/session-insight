@@ -17,6 +17,7 @@ const {
   classifyCollaborationError,
   childInvocations,
   isGraphEmpty,
+  backingInvocationIdForSession,
   backingSessionOf,
   hasInvocation,
   summarizeTimeline,
@@ -84,6 +85,14 @@ assert.deepEqual(backingSessionOf(withChildren, childBacked), { agent_type: 'cod
 assert.equal(backingSessionOf(withChildren, childEmbedded), null, 'embedded child has no backing session')
 assert.equal(backingSessionOf(withChildren, rootId), null, 'root never exposes a backing session')
 assert.equal(backingSessionOf(withChildren, 'codex:root-session:child:missing'), null)
+
+// --- Currently open backing session → preselected lane ------------------------
+
+assert.equal(backingInvocationIdForSession(withChildren, 'codex', 'child-session'), childBacked)
+assert.equal(backingInvocationIdForSession(withChildren, '', 'child-session'), childBacked)
+assert.equal(backingInvocationIdForSession(withChildren, 'codex', 'other-session'), null)
+assert.equal(backingInvocationIdForSession(withChildren, 'claude', 'child-session'), null, 'agent type must match')
+assert.equal(backingInvocationIdForSession(rootOnly, 'codex', 'child-session'), null)
 
 // --- Invocation presence (invocation-missing state) ----------------------------
 

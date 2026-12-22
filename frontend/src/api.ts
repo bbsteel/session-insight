@@ -347,6 +347,47 @@ export interface CollaborationDetailResponse extends CollaborationGraphDTO {
   validation?: unknown
 }
 
+/**
+ * Navigation metadata for one backed sub-session, returned in one batch by
+ * GET /api/sessions/{id}/collaboration/summaries. The counts mirror the
+ * positions the toolbar derives its numbers from, so a child can be opened
+ * with its 交互消息 / 工具调用 / 关键事件 counts already known.
+ */
+export interface BackingSessionSummary {
+  agent_type: string
+  session_id: string
+  interaction_count: number
+  tool_count: number
+  outline_count: number
+  total_lines: number
+}
+
+export interface CollaborationSummariesResponse {
+  root_agent_type: string
+  root_session_id: string
+  revision: number
+  summaries: BackingSessionSummary[]
+  /** Children whose metadata was not ready within the batch budget. */
+  pending: number
+}
+
+/**
+ * Fetches navigation metadata for every backed sub-session of one root in a
+ * single request. Never call this per child: the batch is the contract.
+ */
+export async function fetchCollaborationSummaries(
+  id: string,
+  agent: string,
+  options?: { signal?: AbortSignal },
+): Promise<CollaborationSummariesResponse> {
+  const params = new URLSearchParams({ agent })
+  const res = await fetch(`/api/sessions/${id}/collaboration/summaries?${params}`, {
+    signal: options?.signal,
+  })
+  if (!res.ok) throw await responseError(res)
+  return readJson<CollaborationSummariesResponse>(res, 'collaboration summaries')
+}
+
 export interface CollaborationDetailResult {
   detail: CollaborationDetailResponse
   /** ETag quoted string for conditional refetches; null when absent. */
@@ -1229,9 +1270,12 @@ export async function removeSessionTitle(sessionId: string, agent: string): Prom
 export function watchSessionsChanged(
   onChange: () => void,
   onConnectionChange?: (connected: boolean) => void,
+  onSummariesReady?: () => void,
 ): () => void {
   const es = new EventSource('/api/events')
   es.addEventListener('sessions_changed', onChange)
+  // Background sub-session metadata finished computing: refetch the batch.
+  if (onSummariesReady) es.addEventListener('collaboration_summaries_ready', onSummariesReady)
   // onopen 在首连和每次自动重连成功时触发，onerror 在断开/重试期间触发；
   // 调用方据此展示断连提示，并在重连后补拉断线期间可能错过的 ping。
   es.onopen = () => onConnectionChange?.(true)

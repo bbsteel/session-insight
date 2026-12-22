@@ -224,6 +224,15 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
   // Chinese falls back to a system font whose advance isn't exactly 2 cells),
   // so we surface a dismissible hint. WebGL users never see it.
   const [webglDegraded, setWebglDegraded] = useState(false)
+  // True until the session's first content has been written to the terminal.
+  // Drives a loading overlay so a cold open (or a switch from a session with
+  // no terminal) shows an explicit loading state instead of a blank
+  // background-colored area. Session switches with an existing terminal keep
+  // the previous content under the anti-flicker snapshot instead.
+  const [awaitingFirstPaint, setAwaitingFirstPaint] = useState(true)
+  // Ref mirror read inside the mount effect's write callbacks (the state
+  // itself would be stale there).
+  const awaitingFirstPaintRef = useRef(true)
   const [warnDismissed, setWarnDismissed] = useState(
     () => localStorage.getItem('si-webgl-warn-dismissed') === '1',
   )
@@ -277,10 +286,18 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
   // them without re-mounting the terminal.
   const applyUserHighlightsRef = useRef<(() => void) | null>(null)
   const relocalizeTerminalRef = useRef<(() => void) | null>(null)
+  // Latest sessionId prop for the mount effect (which no longer remounts on
+  // session switch) and the in-place switch hook it installs.
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
+  const switchSessionRef = useRef<((nextSessionId: string) => void) | null>(null)
 
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
+    // Session the live buffer/effect currently belongs to; updated in place by
+    // switchSessionRef so a session switch keeps the terminal mounted.
+    let activeSessionId = sessionIdRef.current
 
     const agent = agentTypeRef.current || ""
     // Grok native TUI is very compact; use denser line height only for it
@@ -314,6 +331,28 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       ensureTerminalScrollback(term, Math.max(neededLines, expectedLinesRef.current))
     }
 
+    // True when s carries characters the terminal will actually draw (ANSI
+    // control sequences and whitespace don't paint anything visible). Built
+    // through the RegExp constructor so lint's no-control-regex (regex
+    // literals) does not fire.
+    // String.fromCharCode(27) keeps the ESC byte out of a regex literal so
+    // lint's no-control-regex rule (which also inspects RegExp constructor
+    // calls with statically known patterns) stays quiet.
+    const esc = String.fromCharCode(27)
+    const ansiSequenceRe = new RegExp(esc + '\\[[0-9;?]*[a-zA-Z]', 'g')
+    const hasVisibleText = (s: string) => /\S/.test(s.replace(ansiSequenceRe, ''))
+    // Set when a write carried visible text; the overlay is dropped by the
+    // NEXT onRender — i.e. only after xterm has actually painted that text —
+    // so the buffer DOM can never be revealed blank.
+    let visibleWritePending = false
+    const dropFirstPaintOverlay = () => {
+      visibleWritePending = false
+      if (!awaitingFirstPaintRef.current) return
+      awaitingFirstPaintRef.current = false
+      setAwaitingFirstPaint(false)
+    }
+
+    let disposeOnFirstPaint: { dispose(): void } | null = null
     let disposeOnScroll: { dispose(): void } | null = null
     let disposeOnSelectionChange: { dispose(): void } | null = null
     // DPR-change watcher is created inside the font-ready then() but torn
@@ -1377,8 +1416,18 @@ const snapshotTerminal = () => {
       let snap: HTMLElement
       try {
         snap = screen.cloneNode(true) as HTMLElement
-        // Canvas pixels (canvas/webgl renderers) don't survive cloneNode;
-        // copy them explicitly. No-op under the DOM renderer.
+        // The clone only ever shows the container-sized window at the top of
+        // the wrapper (overflow:hidden), so trim the cloned buffer rows to the
+        // visible viewport plus a small margin: cloning a 20k+ row DOM buffer
+        // stalls the main thread long enough to starve an in-flight render
+        // stream. Canvas pixels (canvas/webgl renderers) don't survive
+        // cloneNode; copy them explicitly. No-op under the DOM renderer.
+        const snapRows = snap.querySelector('.xterm-rows')
+        if (snapRows) {
+          const keep = term.buffer.active.viewportY + term.rows + 40
+          while (snapRows.childElementCount > keep) snapRows.lastElementChild?.remove()
+        }
+        snap.querySelector('.xterm-helper-textarea')?.remove()
         const srcCanvases = screen.querySelectorAll('canvas')
         const dstCanvases = snap.querySelectorAll('canvas')
         srcCanvases.forEach((src, i) => {
@@ -1621,6 +1670,7 @@ const snapshotTerminal = () => {
           }
           hasWrittenOnce = true
           finishInitialLoading()
+          if (hasVisibleText(wroteText)) visibleWritePending = true
           scanBuffer()
           injectFoldRows()
           injectProgressRow()
@@ -2035,6 +2085,7 @@ const snapshotTerminal = () => {
       const finalizeInitialStream = (generation: number) => {
         hasWrittenOnce = true
         finishInitialLoading()
+        dropFirstPaintOverlay()
         scanBuffer()
         injectFoldRows()
         injectProgressRow()
@@ -2084,7 +2135,7 @@ const snapshotTerminal = () => {
             growScrollback(expectedLinesRef.current)
             term.reset()
             await writeChunk('\x1b[3J')
-            const ansi = await streamRenderANSI(sessionId, cols, tsKinds, async chunk => {
+            const ansi = await streamRenderANSI(activeSessionId, cols, tsKinds, async chunk => {
               if (!isCurrent()) return
               streamedLineEstimate += estimateRenderedLineCount(chunk, cols)
               growScrollback(streamedLineEstimate)
@@ -2097,6 +2148,12 @@ const snapshotTerminal = () => {
                   bytes: chunk.length,
                   cols,
                 })
+              }
+              // Reveal the buffer only once visible text exists (the first
+              // chunks can be pure ANSI setup) AND xterm has rendered it: the
+              // overlay is dropped from the onRender hook below.
+              if (awaitingFirstPaintRef.current && hasVisibleText(chunk)) {
+                visibleWritePending = true
               }
               // xterm parks at the tail while large writes arrive. Keep the
               // first screen visible so streaming improves perceived load.
@@ -2132,7 +2189,7 @@ const snapshotTerminal = () => {
           preResizeViewport = null
           const tailPinned = preResize ? preResize.tailPinned : isTailPinned()
           const anchor = preResize ? preResize.anchor : (openAtTop || tailPinned ? null : captureAnchor())
-          const ansi = await fetchRenderANSI(sessionId, cols, tsKinds, controller.signal)
+          const ansi = await fetchRenderANSI(activeSessionId, cols, tsKinds, controller.signal)
           if (!isCurrent()) return
           rawAnsi = ansi
           foldView = collapsedKeys.size > 0 ? composeFoldView(rawAnsi, foldRanges, collapsedKeys, translatorRef.current('terminal.lines')) : null
@@ -2147,6 +2204,8 @@ const snapshotTerminal = () => {
           writingContent = false
           renderInFlight = false
           finishInitialLoading()
+          dropFirstPaintOverlay()
+          removeSnapshot?.()
           const message = err instanceof Error ? err.message : String(err)
           term.write(`\x1b[31mError loading render: ${message}\x1b[0m`)
         }
@@ -2609,7 +2668,7 @@ const snapshotTerminal = () => {
           },
           refreshContent: async () => {
             if (!hasWrittenOnce || currentCols === 0) return 'unchanged'
-            const ansi = await fetchRenderANSI(sessionId, currentCols, tsKinds)
+            const ansi = await fetchRenderANSI(activeSessionId, currentCols, tsKinds)
             if (disposed || ansi === rawAnsi) return 'unchanged'
             const buf = term.buffer.active
             // Pin to bottom when already there, or when live-follow is on
@@ -2670,6 +2729,27 @@ const snapshotTerminal = () => {
           setSearchResultsListener: (cb) => { searchResultsCb = cb },
         }
       }
+
+      disposeOnFirstPaint = term.onRender(({ start, end }) => {
+        if (visibleWritePending) {
+          dropFirstPaintOverlay()
+          return
+        }
+        // Watchdog: any render that actually painted visible buffer rows
+        // means the terminal is showing content, whatever the write-chunk
+        // accounting said — never keep the overlay up over a working
+        // terminal.
+        if (!awaitingFirstPaintRef.current || !hasWrittenOnce) return
+        const buf = term.buffer.active
+        const scanEnd = Math.min(end, start + 60)
+        for (let row = Math.max(0, start); row <= scanEnd; row++) {
+          const line = buf.getLine(row)
+          if (line && /\S/.test(line.translateToString(true))) {
+            dropFirstPaintOverlay()
+            return
+          }
+        }
+      })
 
       disposeOnScroll = term.onScroll(() => {
         // User (or intentional programmatic) scroll away from the top ends
@@ -2791,6 +2871,88 @@ const snapshotTerminal = () => {
         }
       }
 
+      // In-place session switch: keep the terminal (and the outgoing screen,
+      // covered by the anti-flicker snapshot) mounted while the new session's
+      // render streams in, so selecting another session never shows a blank
+      // terminal.
+      switchSessionRef.current = (nextSessionId: string) => {
+        if (disposed || nextSessionId === activeSessionId) return
+        // Preserve the outgoing session's viewport anchor before resetting
+        // the buffer (previously handled by the mount-effect cleanup).
+        if (hasWrittenOnce) {
+          const exitAnchor = captureAnchor()
+          if (exitAnchor) {
+            onSaveViewportAnchorRef.current?.(activeSessionId, exitAnchor)
+          }
+        }
+        activeSessionId = nextSessionId
+        // Update agent-specific line height when switching between Grok and
+        // non-Grok sessions in place.
+        const nextLineH = (agentTypeRef.current || '') === 'grok' ? 1.05 : 1.2
+        if (term.options.lineHeight !== nextLineH) {
+          term.options.lineHeight = nextLineH
+        }
+        renderAbort?.abort()
+        renderGeneration++
+        if (resizeDebounce) {
+          clearTimeout(resizeDebounce)
+          resizeDebounce = null
+        }
+        if (finishPaintTimeout) {
+          clearTimeout(finishPaintTimeout)
+          finishPaintTimeout = null
+        }
+        if (hardRepaintTimer) {
+          clearTimeout(hardRepaintTimer)
+          hardRepaintTimer = null
+        }
+        if (pendingJumpTimer) {
+          clearTimeout(pendingJumpTimer)
+          pendingJumpTimer = null
+        }
+        pendingJump = null
+        renderInFlight = false
+        foldRecomposeDeferred = false
+        visibleWritePending = false
+        // Cover the swap with a snapshot of the outgoing screen; the new
+        // session's first paint (scheduleFinishPaint) removes it. If the
+        // snapshot could not be taken, fall back to the loading overlay so
+        // the swap never exposes a blank background-colored terminal.
+        if (hasWrittenOnce) snapshotTerminal()
+        awaitingFirstPaintRef.current = removeSnapshot === null
+        setAwaitingFirstPaint(awaitingFirstPaintRef.current)
+        rawAnsi = ''
+        foldView = null
+        foldRanges = []
+        collapsedKeys.clear()
+        defaultedKeys.clear()
+        hasWrittenOnce = false
+        writingContent = false
+        preResizeViewport = null
+        cancelSearchChrome()
+        clearSearchDecorations(false)
+        lastSearchQuery = ''
+        lastCountKey = ''
+        lastKnownCount = 0
+        lastKnownIndex = -1
+        searchIndexHint = null
+        reportSearchResults(-1, 0)
+        clearProgress()
+        clearUserHighlights()
+        clearHoverDecoration()
+        interactionMap.clear()
+        interactionValidity.clear()
+        initialLoadingFinished = false
+        onLoadingChangeRef.current?.(true)
+        pendingInitialAnchor = followOutputRef.current ? null : initialViewportAnchorRef.current
+        pendingInitialScrollLine = followOutputRef.current || pendingInitialAnchor ? null : initialScrollLineRef.current
+        openAtTop = !followOutputRef.current && pendingInitialAnchor == null && pendingInitialScrollLine == null
+        openAtTopGraceUntil = 0
+        term.reset()
+        term.write('\x1b[3J')
+        if (currentCols > 0) scheduleRender(currentCols, 0)
+      }
+
       // ResizeObserver runs before the next paint. Scheduling the initial
       // request there gives it a chance to publish the final fitted cols; if
       // layout changes later, scheduleRender aborts the stale request.
@@ -2810,7 +2972,7 @@ const snapshotTerminal = () => {
       const exitAnchor = captureAnchor()
       if (exitAnchor) {
         remountAnchorRef.current = exitAnchor
-        onSaveViewportAnchorRef.current?.(sessionId, exitAnchor)
+        onSaveViewportAnchorRef.current?.(activeSessionId, exitAnchor)
       }
       if (!initialLoadingFinished) onLoadingChangeRef.current?.(false)
       renderAbort?.abort()
@@ -2819,6 +2981,7 @@ const snapshotTerminal = () => {
       if (finishPaintTimeout) clearTimeout(finishPaintTimeout)
       if (hardRepaintTimer) clearTimeout(hardRepaintTimer)
       observer?.disconnect()
+      disposeOnFirstPaint?.dispose()
       disposeOnScroll?.dispose()
       disposeOnSelectionChange?.dispose()
       if (dprWatcher && onDprChange) {
@@ -2858,10 +3021,16 @@ const snapshotTerminal = () => {
       applyUserHighlightsRef.current = null
       followWakeRef.current = null
       relocalizeTerminalRef.current = null
+      switchSessionRef.current = null
       termRef.current = null
       term.dispose()
     }
-  }, [sessionId, tsKinds, terminalFont, terminalFontFamily, terminalFontSize])
+  }, [tsKinds, terminalFont, terminalFontFamily, terminalFontSize])
+
+  // Session switch: reuse the mounted terminal instead of tearing it down.
+  useEffect(() => {
+    switchSessionRef.current?.(sessionId)
+  }, [sessionId])
 
   useEffect(() => {
     translatorRef.current = t
@@ -2906,7 +3075,36 @@ const snapshotTerminal = () => {
   }
 
   return (
-    <div style={{ flex: 1, overflow: 'hidden', background: terminalTheme(isDark).background, display: 'flex', flexDirection: 'column' }}>
+    <div style={{ flex: 1, overflow: 'hidden', background: terminalTheme(isDark).background, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+      {awaitingFirstPaint && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 6,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            background: terminalTheme(isDark).background,
+            color: terminalTheme(isDark).foreground,
+          }}
+          data-testid="terminal-loading-overlay"
+        >
+          <span
+            className="animate-spin"
+            style={{
+              width: 16,
+              height: 16,
+              borderRadius: '50%',
+              border: '2px solid currentColor',
+              borderTopColor: 'transparent',
+            }}
+            aria-hidden="true"
+          />
+          <span style={{ fontSize: 'var(--text-nav-size)' }}>{t('replay.statusLoading')}</span>
+        </div>
+      )}
       {webglDegraded && !warnDismissed && (
         <div
           style={{

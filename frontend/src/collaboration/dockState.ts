@@ -66,6 +66,24 @@ export function backingSessionOf(
   return inv?.backing_session ?? null
 }
 
+/**
+ * Invocation whose backing session is the given session (the child currently
+ * open in the main view), or null. Used to preselect the matching lane so the
+ * sub-session list still shows where the user is while viewing a child.
+ */
+export function backingInvocationIdForSession(
+  graph: CollaborationGraphDTO,
+  agentType: string,
+  sessionId: string,
+): string | null {
+  for (const inv of childInvocations(graph)) {
+    const backing = inv.backing_session
+    if (!backing) continue
+    if (backing.session_id === sessionId && (!agentType || backing.agent_type === agentType)) return inv.id
+  }
+  return null
+}
+
 /** True when the invocation exists in this revision of the graph. */
 export function hasInvocation(graph: CollaborationGraphDTO, invocationId: string): boolean {
   return graph.invocations.some((inv) => inv.id === invocationId)

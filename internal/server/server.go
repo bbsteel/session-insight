@@ -36,6 +36,9 @@ type Server struct {
 	Readers []reader.BaseSessionReader
 	Mux     *http.ServeMux
 	events  *eventHub
+	// summaries computes missing sub-session metadata (position builds) in
+	// the background; batch requests never wait on it.
+	summaries *collaborationSummaryBuilder
 
 	// newGenerationClient is overridden by handler tests that need to verify
 	// typed model failures without starting a real provider process.
@@ -154,6 +157,11 @@ func New(database *db.DB, readers []reader.BaseSessionReader) *Server {
 			quota.ManagerOptions{},
 		),
 	}
+	s.summaries = newCollaborationSummaryBuilder(
+		collaborationSummaryWorkers,
+		s.computeBackingSummary,
+		func() { s.events.broadcast(eventCollaborationSummariesReady) },
+	)
 	// Active OpenAPI host profiles must keep parsing across restarts; a
 	// restore failure degrades to built-in parsing only and surfaces in the
 	// server log, never as a startup crash.
@@ -178,6 +186,7 @@ func (s *Server) registerRoutes() {
 	s.Mux.HandleFunc("GET /api/sessions/{id}/terminal", s.handleGetSessionTerminal)
 	s.Mux.HandleFunc("POST /api/sessions/{id}/terminal/focus", s.handleFocusSessionTerminal)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/collaboration", s.handleGetCollaboration)
+	s.Mux.HandleFunc("GET /api/sessions/{id}/collaboration/summaries", s.handleGetCollaborationSummaries)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/git-evidence", s.handleGetGitEvidence)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/git-evidence/files/{fileKey}/patch", s.handleGetGitEvidencePatch)
 	s.Mux.HandleFunc("GET /api/sessions/{id}/change-requests", s.handleGetSessionChangeRequests)
