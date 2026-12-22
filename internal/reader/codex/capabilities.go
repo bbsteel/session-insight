@@ -6,6 +6,7 @@ import "github.com/bbsteel/session-insight/internal/reader/capability"
 //
 // Evidence (implementation + tests; not product guesswork):
 //   - discovery/replay: registry + BaseSessionReader, JSONL rollout parse/render
+//     (displays recorded plaintext reasoning summaries; raw CoT is server-encrypted)
 //   - realtime: LiveRevision (stat of rollout file)
 //   - tokens: token_count events → TokenUsage (codex_tokens_test)
 //   - tool_results: function/custom tool call + result pairing
@@ -18,7 +19,7 @@ func Capabilities() capability.AgentCapabilities {
 	return capability.AgentCapabilities{
 		AgentType:       "codex",
 		DisplayName:     "Codex",
-		AdapterRevision: 7,
+		AdapterRevision: 8,
 		ResumeCommand: &capability.ResumeCommandDeclaration{
 			Executable:   "codex",
 			StandardArgs: []string{"resume", "{id}"},
@@ -27,7 +28,10 @@ func Capabilities() capability.AgentCapabilities {
 		},
 		Capabilities: map[capability.CapabilityID]capability.CapabilityDeclaration{
 			capability.CapabilityDiscovery:   capability.Exact(),
-			capability.CapabilityReplay:      capability.Exact(),
+			capability.CapabilityReplay: {
+				State:     capability.CapabilityExact,
+				DetailKey: "capability.detail.codex.replay_reasoning",
+			},
 			capability.CapabilityRealtime:    capability.Exact(),
 			capability.CapabilityTokens:      capability.Exact(),
 			capability.CapabilityToolResults: capability.Exact(),

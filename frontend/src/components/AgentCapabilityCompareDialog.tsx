@@ -121,6 +121,7 @@ export default function AgentCapabilityCompareDialog({ open, agents, onClose }: 
                           <CapabilityStateIndicator
                             state={decl.state}
                             reasonCode={decl.reason_code}
+                            detailKey={decl.detail_key}
                             showLabel
                           />
                         ) : (
