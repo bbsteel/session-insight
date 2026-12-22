@@ -36,6 +36,10 @@ import (
 // off the request path, so this only paces background work.
 const collaborationSummaryWorkers = 3
 
+// collaborationSummaryFailureCooldown prevents a broken or unreadable child
+// session from being re-queued on every batch request.
+const collaborationSummaryFailureCooldown = 60 * time.Second
+
 // collaborationSummaryTarget identifies one backed child session.
 type collaborationSummaryTarget struct {
 	agentType string
@@ -82,16 +86,18 @@ func positionSummaryCountsFromEntries(entries []db.PositionEntry) (interaction, 
 // background. Targets are deduplicated while queued or running, so repeated
 // batch requests never start duplicate work.
 type collaborationSummaryBuilder struct {
-	mu       sync.Mutex
-	cond     *sync.Cond
-	queue    []collaborationSummaryTarget
-	pending  map[collaborationSummaryTarget]struct{}
-	results  map[collaborationSummaryTarget]collaborationBackingSummary
-	inFlight int
-	started  bool
-	workers  int
-	compute  func(collaborationSummaryTarget) (collaborationBackingSummary, bool)
-	onIdle   func()
+	mu                 sync.Mutex
+	cond               *sync.Cond
+	queue              []collaborationSummaryTarget
+	pending            map[collaborationSummaryTarget]struct{}
+	results            map[collaborationSummaryTarget]collaborationBackingSummary
+	failed             map[collaborationSummaryTarget]time.Time
+	succeededSinceIdle bool
+	started            bool
+	closed             bool
+	workers            int
+	compute            func(collaborationSummaryTarget) (collaborationBackingSummary, bool)
+	onIdle             func()
 }
 
 func newCollaborationSummaryBuilder(
@@ -102,12 +108,22 @@ func newCollaborationSummaryBuilder(
 	b := &collaborationSummaryBuilder{
 		pending: make(map[collaborationSummaryTarget]struct{}),
 		results: make(map[collaborationSummaryTarget]collaborationBackingSummary),
+		failed:  make(map[collaborationSummaryTarget]time.Time),
 		workers: workers,
 		compute: compute,
 		onIdle:  onIdle,
 	}
 	b.cond = sync.NewCond(&b.mu)
 	return b
+}
+
+// close stops background workers after any in-flight computation finishes.
+func (b *collaborationSummaryBuilder) close() {
+	b.mu.Lock()
+	b.closed = true
+	b.queue = nil
+	b.cond.Broadcast()
+	b.mu.Unlock()
 }
 
 // result returns a previously computed summary, if any.
@@ -119,21 +135,34 @@ func (b *collaborationSummaryBuilder) result(target collaborationSummaryTarget) 
 }
 
 // submit queues targets that are not already queued or running. It never
-// blocks the caller on position builds.
-func (b *collaborationSummaryBuilder) submit(targets []collaborationSummaryTarget) {
+// blocks the caller on position builds. Returns the number of targets queued
+// or already pending.
+func (b *collaborationSummaryBuilder) submit(targets []collaborationSummaryTarget) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return 0
+	}
 	added := false
+	queued := 0
 	for _, target := range targets {
 		if _, exists := b.pending[target]; exists {
+			queued++
 			continue
+		}
+		if failedAt, failed := b.failed[target]; failed {
+			if time.Since(failedAt) < collaborationSummaryFailureCooldown {
+				continue
+			}
+			delete(b.failed, target)
 		}
 		b.pending[target] = struct{}{}
 		b.queue = append(b.queue, target)
 		added = true
+		queued++
 	}
 	if !added {
-		return
+		return queued
 	}
 	if !b.started {
 		b.started = true
@@ -142,30 +171,40 @@ func (b *collaborationSummaryBuilder) submit(targets []collaborationSummaryTarge
 		}
 	}
 	b.cond.Broadcast()
+	return queued
 }
 
 func (b *collaborationSummaryBuilder) worker() {
 	for {
 		b.mu.Lock()
-		for len(b.queue) == 0 {
+		for len(b.queue) == 0 && !b.closed {
 			b.cond.Wait()
+		}
+		if b.closed {
+			b.mu.Unlock()
+			return
 		}
 		target := b.queue[0]
 		b.queue = b.queue[1:]
-		b.inFlight++
 		b.mu.Unlock()
 
 		summary, ok := b.compute(target)
 
 		b.mu.Lock()
-		b.inFlight--
 		delete(b.pending, target)
 		if ok {
 			b.results[target] = summary
+			delete(b.failed, target)
+			b.succeededSinceIdle = true
+		} else {
+			b.failed[target] = time.Now()
 		}
-		idle := len(b.pending) == 0
+		notify := len(b.pending) == 0 && b.succeededSinceIdle && !b.closed
+		if len(b.pending) == 0 {
+			b.succeededSinceIdle = false
+		}
 		b.mu.Unlock()
-		if idle && b.onIdle != nil {
+		if notify && b.onIdle != nil {
 			b.onIdle()
 		}
 	}
@@ -262,9 +301,11 @@ func (s *Server) handleGetCollaborationSummaries(w http.ResponseWriter, r *http.
 	}
 
 	// Queue the rest for background computation and answer immediately: the
-	// response never waits on a position build.
+	// response never waits on a position build. Recently failed targets are
+	// skipped so a broken child cannot trigger a tight retry loop.
+	pending := 0
 	if len(missing) > 0 {
-		s.summaries.submit(missing)
+		pending = s.summaries.submit(missing)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -273,7 +314,7 @@ func (s *Server) handleGetCollaborationSummaries(w http.ResponseWriter, r *http.
 		RootSessionID: stored.Graph.RootSessionID,
 		Revision:      stored.Graph.Revision,
 		Summaries:     summaries,
-		Pending:       len(missing),
+		Pending:       pending,
 	})
 }
 

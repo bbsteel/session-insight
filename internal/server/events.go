@@ -41,10 +41,10 @@ func (h *eventHub) unsubscribe(ch chan string) {
 	h.mu.Unlock()
 }
 
-// broadcast is non-blocking: each subscriber channel has capacity 1, so a
-// slow client coalesces pending pings instead of stalling the watcher. A
-// pending different event name is not overwritten (the client refetches and
-// will pick up the newer state anyway).
+// broadcast is non-blocking: each subscriber channel has bounded capacity, so
+// a slow client drops excess pings instead of stalling the watcher. A pending
+// different event name is not overwritten (the client refetches and will pick
+// up the newer state anyway).
 func (h *eventHub) broadcast(name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

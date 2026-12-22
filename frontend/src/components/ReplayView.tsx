@@ -296,11 +296,15 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const [backingSummaries, setBackingSummaries] = useState<Record<string, BackingSessionSummary>>({})
   const summariesKeyRef = useRef('')
   const summariesGenRef = useRef(0)
+  const summariesPendingRef = useRef(0)
   // Bumped to refetch the batch: when the graph revision changes, or when the
   // server pings that background metadata is ready.
   const [summariesRetry, setSummariesRetry] = useState(0)
   useEffect(() => {
-    if (collabDisplayStatus.kind !== 'ready') return
+    if (collabDisplayStatus.kind !== 'ready') {
+      summariesPendingRef.current = 0
+      return
+    }
     const detail = collabDisplayStatus.detail
     const key = `${detail.root_agent_type}:${detail.root_session_id}:${detail.revision}`
     if (summariesKeyRef.current === key) return
@@ -313,6 +317,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     fetchCollaborationSummaries(detail.root_session_id, detail.root_agent_type)
       .then(res => {
         if (gen !== summariesGenRef.current) return
+        summariesPendingRef.current = res.pending
         const next: Record<string, BackingSessionSummary> = {}
         for (const summary of res.summaries) next[`${summary.agent_type}:${summary.session_id}`] = summary
         setBackingSummaries(next)
@@ -320,7 +325,10 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         // ping collaboration_summaries_ready when it drains; no polling here.
       })
       .catch(() => {
-        if (gen === summariesGenRef.current) summariesKeyRef.current = ''
+        if (gen === summariesGenRef.current) {
+          summariesKeyRef.current = ''
+          summariesPendingRef.current = 0
+        }
       })
   }, [collabDisplayStatus, summariesRetry])
   const targetDirectory = useMemo<TargetDirectory>(
@@ -892,7 +900,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       undefined,
       () => {
         // The server finished background sub-session metadata: refetch the
-        // batch (index-only, cheap) instead of polling.
+        // batch only when this view actually had pending summaries.
+        if (summariesPendingRef.current <= 0) return
         summariesKeyRef.current = ''
         setSummariesRetry(n => n + 1)
       },

@@ -2877,7 +2877,21 @@ const snapshotTerminal = () => {
       // terminal.
       switchSessionRef.current = (nextSessionId: string) => {
         if (disposed || nextSessionId === activeSessionId) return
+        // Preserve the outgoing session's viewport anchor before resetting
+        // the buffer (previously handled by the mount-effect cleanup).
+        if (hasWrittenOnce) {
+          const exitAnchor = captureAnchor()
+          if (exitAnchor) {
+            onSaveViewportAnchorRef.current?.(activeSessionId, exitAnchor)
+          }
+        }
         activeSessionId = nextSessionId
+        // Update agent-specific line height when switching between Grok and
+        // non-Grok sessions in place.
+        const nextLineH = (agentTypeRef.current || '') === 'grok' ? 1.05 : 1.2
+        if (term.options.lineHeight !== nextLineH) {
+          term.options.lineHeight = nextLineH
+        }
         renderAbort?.abort()
         renderGeneration++
         if (resizeDebounce) {
@@ -2899,6 +2913,7 @@ const snapshotTerminal = () => {
         pendingJump = null
         renderInFlight = false
         foldRecomposeDeferred = false
+        visibleWritePending = false
         // Cover the swap with a snapshot of the outgoing screen; the new
         // session's first paint (scheduleFinishPaint) removes it. If the
         // snapshot could not be taken, fall back to the loading overlay so
