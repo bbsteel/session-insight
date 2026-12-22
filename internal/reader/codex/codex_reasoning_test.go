@@ -137,3 +137,27 @@ func TestCodexReasoningRawContentFallbackSkipsEncrypted(t *testing.T) {
 		t.Fatalf("ThinkingStart.Text = %q, want %q", starts[0].Text, "Plaintext fallback")
 	}
 }
+
+func TestCodexReasoningDedupSameTextWithinTurn(t *testing.T) {
+	path := writeCodexReasoningJSONL(t, []string{
+		`{"timestamp":"2026-12-22T01:00:00Z","type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"timestamp":"2026-12-22T01:00:01Z","type":"response_item","payload":{"type":"reasoning","id":"rs_a","summary":[{"type":"summary_text","text":"Repeated summary"}]}}`,
+		`{"timestamp":"2026-12-22T01:00:02Z","type":"response_item","payload":{"type":"reasoning","id":"rs_b","summary":[{"type":"summary_text","text":"Repeated summary"}]}}`,
+		`{"timestamp":"2026-12-22T01:00:03Z","type":"event_msg","payload":{"type":"agent_reasoning","text":"Repeated summary"}}`,
+		`{"timestamp":"2026-12-22T01:00:04Z","type":"event_msg","payload":{"type":"agent_reasoning","text":"Repeated summary"}}`,
+		`{"timestamp":"2026-12-22T01:00:05Z","type":"event_msg","payload":{"type":"task_complete"}}`,
+		`{"timestamp":"2026-12-22T01:00:10Z","type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"timestamp":"2026-12-22T01:00:11Z","type":"response_item","payload":{"type":"reasoning","id":"rs_c","summary":[{"type":"summary_text","text":"Repeated summary"}]}}`,
+	})
+	events, err := codexToRenderEvents(path)
+	if err != nil {
+		t.Fatalf("codexToRenderEvents: %v", err)
+	}
+	starts, ends := collectThinkingEvents(events)
+	if len(starts) != 2 || len(ends) != 2 {
+		t.Fatalf("got %d ThinkingStart and %d ThinkingEnd across 2 turns, want 2 and 2", len(starts), len(ends))
+	}
+	if starts[0].TurnIndex != 0 || starts[1].TurnIndex != 1 {
+		t.Fatalf("got turn indices %d and %d, want 0 and 1", starts[0].TurnIndex, starts[1].TurnIndex)
+	}
+}

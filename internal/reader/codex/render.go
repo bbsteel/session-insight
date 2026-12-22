@@ -364,7 +364,7 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 		return evt.EventID
 	}
 
-	emitReasoning := func(ts time.Time, id, text, source string) {
+	emitReasoning := func(ts time.Time, id, text string) {
 		if current == nil {
 			return
 		}
@@ -376,9 +376,8 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 		state := reasoningTurns[turn]
 		if state == nil {
 			state = &codexReasoningTurnState{
-				ids:           make(map[string]struct{}),
-				legacyTexts:   make(map[string]struct{}),
-				responseTexts: make(map[string]struct{}),
+				ids:   make(map[string]struct{}),
+				texts: make(map[string]struct{}),
 			}
 			reasoningTurns[turn] = state
 		}
@@ -388,18 +387,10 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 			}
 			state.ids[id] = struct{}{}
 		}
-		switch source {
-		case "legacy":
-			if _, exists := state.responseTexts[text]; exists {
-				return
-			}
-			state.legacyTexts[text] = struct{}{}
-		case "response", "item":
-			state.responseTexts[text] = struct{}{}
-			if _, exists := state.legacyTexts[text]; exists {
-				return
-			}
+		if _, exists := state.texts[text]; exists {
+			return
 		}
+		state.texts[text] = struct{}{}
 		emit(model.RenderEvent{
 			Type:      "ThinkingStart",
 			Timestamp: ts,
@@ -533,7 +524,7 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 				}
 
 			case "agent_reasoning":
-				emitReasoning(ts, p.ID, p.Text, "legacy")
+				emitReasoning(ts, p.ID, p.Text)
 
 			case "item_completed":
 				// Paginated history mode (Codex CLI ~0.147+): text arrives as
@@ -571,7 +562,7 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 						})
 					}
 				case "Reasoning":
-					emitReasoning(ts, p.Item.ID, itemReasoningText(p.Item), "item")
+					emitReasoning(ts, p.Item.ID, itemReasoningText(p.Item))
 				}
 
 			case "patch_apply_end":
@@ -607,7 +598,7 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 				// agent_message already covers assistant text; response_item
 				// assistant blocks would duplicate it.
 			case "reasoning":
-				emitReasoning(ts, p.ID, responseReasoningText(p), "response")
+				emitReasoning(ts, p.ID, responseReasoningText(p))
 			case "function_call":
 				input := maskEncryptedArgumentValues(parseArguments(p.Arguments))
 				if p.Name == "wait" {
@@ -914,9 +905,8 @@ func maskEncryptedValue(value any) any {
 }
 
 type codexReasoningTurnState struct {
-	ids           map[string]struct{}
-	legacyTexts   map[string]struct{}
-	responseTexts map[string]struct{}
+	ids   map[string]struct{}
+	texts map[string]struct{}
 }
 
 // reasoningParts extracts plaintext reasoning fragments from strings, arrays,
