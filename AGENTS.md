@@ -146,8 +146,8 @@ When the working tree already has uncommitted or local-only work on `main` that 
 
 ### Refreshing the primary instance after merge
 
-- After a PR that changes functionality or runtime behavior is merged, check the orchestration environment's active-agent record and fast-forward the primary checkout to `origin/main`. Run `./run.sh all` from the primary checkout to rebuild and restart the full application on port 8080.
-- Verify the post-bind `Ready:` URL and a backend API request on port 8080 before reporting the refresh complete. Then stop and remove the merged PR's development instance and worktree using the procedure below. Report any failure to refresh the primary instance or retire the development instance.
+- After a PR that changes functionality or runtime behavior is merged, check the orchestration environment's active-agent record and run `./run.sh converge` from the primary checkout to stop scattered instances, fast-forward `main` to `origin/main`, rebuild, and start the full application on port 8080. (If another agent is actively running a linked-worktree instance that must not be stopped, fast-forward the primary checkout to `origin/main` and run `./run.sh all` from the primary checkout instead.)
+- Verify the post-bind `Ready:` URL and a backend API request on port 8080 before reporting the refresh complete. Then confirm the merged PR's development instance is absent (`./run.sh status`) and remove its worktree and remote branch using the procedure below. Report any failure to refresh the primary instance or retire the development instance.
 - For documentation, comments, repository metadata, or agent-instruction-only merges, fast-forward the primary checkout and retire the PR worktree without restarting port 8080.
 
 ### Retiring merged PR worktrees
