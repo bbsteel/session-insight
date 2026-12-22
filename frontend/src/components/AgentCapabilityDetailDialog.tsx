@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { AgentInfo } from '../types'
 import {
   orderedStaticCapabilities,
+  capabilityDetailKey,
   capabilityLabelKey,
   capabilityDescriptionKey,
   capabilityIdI18nVars,
@@ -91,27 +92,43 @@ export default function AgentCapabilityDetailDialog({ open, agent, onClose }: Pr
             <p className="text-helper text-[var(--text-muted)]">{t('capability.unavailable')}</p>
           ) : (
             <ul className="space-y-1.5">
-              {orderedStaticCapabilities(agent.capabilities).map(({ id, decl }) => (
-                <li
-                  key={id}
-                  className="flex items-start justify-between gap-2 rounded-md border border-[var(--border-muted)] px-2.5 py-2"
-                  data-testid={`settings-cap-${id}`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-helper font-medium text-[var(--text-primary)]">
-                      {t(capabilityLabelKey(id), capabilityIdI18nVars(id))}
+              {orderedStaticCapabilities(agent.capabilities).map(({ id, decl }) => {
+                const detailKey = capabilityDetailKey(decl?.detail_key)
+                return (
+                  <li
+                    key={id}
+                    className="flex items-start justify-between gap-2 rounded-md border border-[var(--border-muted)] px-2.5 py-2"
+                    data-testid={`settings-cap-${id}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-helper font-medium text-[var(--text-primary)]">
+                        {t(capabilityLabelKey(id), capabilityIdI18nVars(id))}
+                      </div>
+                      <div className="text-meta text-[var(--text-muted)]">
+                        {t(capabilityDescriptionKey(id), capabilityIdI18nVars(id))}
+                      </div>
+                      {detailKey && (
+                        <p
+                          className="mt-1 text-meta text-[var(--text-secondary)]"
+                          data-testid={`settings-cap-detail-${id}`}
+                        >
+                          {t(detailKey)}
+                        </p>
+                      )}
                     </div>
-                    <div className="text-meta text-[var(--text-muted)]">
-                      {t(capabilityDescriptionKey(id), capabilityIdI18nVars(id))}
-                    </div>
-                  </div>
-                  {decl ? (
-                    <CapabilityStateIndicator state={decl.state} reasonCode={decl.reason_code} showLabel />
-                  ) : (
-                    <span className="text-meta text-[var(--text-muted)]">{t('capability.unavailable')}</span>
-                  )}
-                </li>
-              ))}
+                    {decl ? (
+                      <CapabilityStateIndicator
+                        state={decl.state}
+                        reasonCode={decl.reason_code}
+                        detailKey={decl.detail_key}
+                        showLabel
+                      />
+                    ) : (
+                      <span className="text-meta text-[var(--text-muted)]">{t('capability.unavailable')}</span>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

@@ -318,10 +318,13 @@ type codexGitMeta struct {
 
 type codexPayload struct {
 	Type    string          `json:"type"`
+	ID      string          `json:"id"`
 	TurnID  string          `json:"turn_id"`
 	Message string          `json:"message"`
+	Text    string          `json:"text"`
 	Role    string          `json:"role"`
 	Content json.RawMessage `json:"content"`
+	Summary json.RawMessage `json:"summary"`
 	// turn_context
 	Model string `json:"model"`
 	// function_call / custom_tool_call
@@ -365,8 +368,11 @@ type codexGoal struct {
 // consumed for text; CommandExecution / FileChange items duplicate the
 // response_item tool records and are deliberately ignored.
 type codexItem struct {
-	Type    string             `json:"type"`
-	Content []codexItemContent `json:"content"`
+	Type        string             `json:"type"`
+	ID          string             `json:"id"`
+	Content     []codexItemContent `json:"content"`
+	SummaryText json.RawMessage    `json:"summary_text"`
+	RawContent  json.RawMessage    `json:"raw_content"`
 }
 
 // codexItemContent is one text block of an item. Codex writes "Text" for

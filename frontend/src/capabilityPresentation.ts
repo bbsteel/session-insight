@@ -181,6 +181,16 @@ export function reasonCodeLabelKey(code: string | undefined | null): string | nu
   return 'capability.reason.unknown'
 }
 
+const KNOWN_DETAIL_KEYS = new Set<string>([
+  'capability.detail.codex.replay_reasoning',
+])
+
+/** Map a static or session detail_key to a known i18n key; ignore unknown keys. */
+export function capabilityDetailKey(key: string | undefined | null): string | null {
+  if (typeof key !== 'string' || !KNOWN_DETAIL_KEYS.has(key)) return null
+  return key
+}
+
 export function actionAvailabilityLabelKey(availability: string | undefined): string {
   switch (availability) {
     case 'available':

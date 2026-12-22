@@ -7,6 +7,7 @@ import {
   actionIsConfirmedAvailable,
   actionAvailabilityLabelKey,
   capabilityDescriptionKey,
+  capabilityDetailKey,
   capabilityIdI18nVars,
   capabilityLabelKey,
   capabilityStateIsWarning,
@@ -123,6 +124,10 @@ assert.equal(reasonCodeLabelKey('session_not_finalized'), 'capability.reason.ses
 assert.equal(reasonCodeLabelKey('name_heuristic'), 'capability.reason.name_heuristic')
 assert.equal(reasonCodeLabelKey('totally_unknown_code_xyz'), 'capability.reason.unknown')
 assert.equal(reasonCodeLabelKey(''), null)
+assert.equal(capabilityDetailKey('capability.detail.codex.replay_reasoning'), 'capability.detail.codex.replay_reasoning')
+assert.equal(capabilityDetailKey('capability.detail.unknown_xyz'), null)
+assert.equal(capabilityDetailKey(''), null)
+assert.equal(capabilityDetailKey(undefined), null)
 assert.equal(capabilityLabelKey('tokens'), 'capability.id.tokens')
 assert.equal(capabilityLabelKey('future_cap_xyz'), 'capability.id.unknown')
 assert.equal(capabilityDescriptionKey('future_cap_xyz'), 'capability.desc.unknown')

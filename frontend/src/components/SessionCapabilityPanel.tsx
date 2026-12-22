@@ -4,6 +4,7 @@ import {
   actionAvailabilityLabelKey,
   actionRows,
   capabilityDescriptionKey,
+  capabilityDetailKey,
   capabilityIdI18nVars,
   capabilityLabelKey,
   capabilityStateLabelKey,
@@ -113,6 +114,7 @@ export default function SessionCapabilityPanel({
                 <ul className="space-y-2">
                   {orderedSessionStatuses(caps.status).map(({ id, status }) => {
                     const staticDecl = agentInfo?.capabilities?.[id]
+                    const detailKey = capabilityDetailKey(status?.detail_key ?? staticDecl?.detail_key)
                     const showsMissingOverride =
                       !!status &&
                       !!staticDecl &&
@@ -142,12 +144,21 @@ export default function SessionCapabilityPanel({
                             <CapabilityStateIndicator
                               state={status.state}
                               reasonCode={status.reason_code}
+                              detailKey={status.detail_key ?? staticDecl?.detail_key}
                               showLabel
                             />
                           ) : (
                             <span className="text-meta text-[var(--text-muted)]">{t('capability.unavailable')}</span>
                           )}
                         </div>
+                        {detailKey && (
+                          <p
+                            className="mt-1.5 border-t border-[var(--border-muted)] pt-1.5 text-meta text-[var(--text-secondary)]"
+                            data-testid={`session-cap-detail-${id}`}
+                          >
+                            {t(detailKey)}
+                          </p>
+                        )}
                         {status && staticDecl && status.state !== staticDecl.state && (
                           <div className="mt-1.5 space-y-0.5 border-t border-[var(--border-muted)] pt-1.5 text-meta text-[var(--text-secondary)]">
                             {showsMissingOverride && (

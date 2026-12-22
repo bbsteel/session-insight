@@ -222,8 +222,8 @@ func TestCodexAuthoritativeEnvelopeSatisfiesProtocol(t *testing.T) {
 	var _ interface {
 		ReadIndexSnapshotEnvelope(context.Context, model.Session) (*model.IndexSnapshotEnvelope, error)
 	} = (*CodexReader)(nil)
-	if Capabilities().AdapterRevision != 7 {
-		t.Fatalf("adapter revision=%d want 7", Capabilities().AdapterRevision)
+	if Capabilities().AdapterRevision != 8 {
+		t.Fatalf("adapter revision=%d want 8", Capabilities().AdapterRevision)
 	}
 }
 

@@ -345,6 +345,8 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 		pendingGoal   string
 		pendingGoalTS time.Time
 		lastGoal      string
+
+		reasoningTurns = make(map[int]*codexReasoningTurnState)
 	)
 
 	emit := func(evt model.RenderEvent) string {
@@ -360,6 +362,55 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 		}
 		current.events = append(current.events, evt)
 		return evt.EventID
+	}
+
+	emitReasoning := func(ts time.Time, id, text, source string) {
+		if current == nil {
+			return
+		}
+		text = strings.TrimSpace(text)
+		if text == "" || codexEncryptedValueRe.MatchString(text) {
+			return
+		}
+		turn := len(attempts) - 1
+		state := reasoningTurns[turn]
+		if state == nil {
+			state = &codexReasoningTurnState{
+				ids:           make(map[string]struct{}),
+				legacyTexts:   make(map[string]struct{}),
+				responseTexts: make(map[string]struct{}),
+			}
+			reasoningTurns[turn] = state
+		}
+		if id != "" {
+			if _, exists := state.ids[id]; exists {
+				return
+			}
+			state.ids[id] = struct{}{}
+		}
+		switch source {
+		case "legacy":
+			if _, exists := state.responseTexts[text]; exists {
+				return
+			}
+			state.legacyTexts[text] = struct{}{}
+		case "response", "item":
+			state.responseTexts[text] = struct{}{}
+			if _, exists := state.legacyTexts[text]; exists {
+				return
+			}
+		}
+		emit(model.RenderEvent{
+			Type:      "ThinkingStart",
+			Timestamp: ts,
+			TurnIndex: turn,
+			Text:      text,
+		})
+		emit(model.RenderEvent{
+			Type:      "ThinkingEnd",
+			Timestamp: ts,
+			TurnIndex: turn,
+		})
 	}
 
 	scanner := bufio.NewScanner(source)
@@ -481,6 +532,9 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 					})
 				}
 
+			case "agent_reasoning":
+				emitReasoning(ts, p.ID, p.Text, "legacy")
+
 			case "item_completed":
 				// Paginated history mode (Codex CLI ~0.147+): text arrives as
 				// application-layer items instead of user_message/agent_message
@@ -516,6 +570,8 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 							Text:      text,
 						})
 					}
+				case "Reasoning":
+					emitReasoning(ts, p.Item.ID, itemReasoningText(p.Item), "item")
 				}
 
 			case "patch_apply_end":
@@ -550,6 +606,8 @@ func codexToRenderEventsDetailedReader(path string, source io.Reader, sourceModT
 			case "message":
 				// agent_message already covers assistant text; response_item
 				// assistant blocks would duplicate it.
+			case "reasoning":
+				emitReasoning(ts, p.ID, responseReasoningText(p), "response")
 			case "function_call":
 				input := maskEncryptedArgumentValues(parseArguments(p.Arguments))
 				if p.Name == "wait" {
@@ -853,4 +911,64 @@ func maskEncryptedValue(value any) any {
 		return typed
 	}
 	return value
+}
+
+type codexReasoningTurnState struct {
+	ids           map[string]struct{}
+	legacyTexts   map[string]struct{}
+	responseTexts map[string]struct{}
+}
+
+// reasoningParts extracts plaintext reasoning fragments from strings, arrays,
+// or text-bearing objects while ignoring encrypted Fernet payloads.
+func reasoningParts(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil
+	}
+	var parts []string
+	var visit func(any)
+	visit = func(v any) {
+		switch v := v.(type) {
+		case string:
+			text := strings.TrimSpace(v)
+			if text != "" && !codexEncryptedValueRe.MatchString(text) {
+				parts = append(parts, text)
+			}
+		case []any:
+			for _, part := range v {
+				visit(part)
+			}
+		case map[string]any:
+			if text, ok := v["text"]; ok {
+				visit(text)
+			} else if content, ok := v["content"]; ok {
+				visit(content)
+			}
+		}
+	}
+	visit(value)
+	return parts
+}
+
+func itemReasoningText(item *codexItem) string {
+	if item == nil {
+		return ""
+	}
+	parts := reasoningParts(item.SummaryText)
+	if len(parts) == 0 {
+		parts = reasoningParts(item.RawContent)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func responseReasoningText(payload codexPayload) string {
+	parts := reasoningParts(payload.Summary)
+	if len(parts) == 0 {
+		parts = reasoningParts(payload.Content)
+	}
+	return strings.Join(parts, "\n\n")
 }

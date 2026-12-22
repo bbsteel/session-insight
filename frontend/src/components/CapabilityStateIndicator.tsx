@@ -1,5 +1,6 @@
 import InstantTooltip from './InstantTooltip'
 import {
+  capabilityDetailKey,
   capabilityStateSymbol,
   capabilityStateTone,
   capabilityStateLabelKey,
@@ -10,6 +11,7 @@ import { useI18n } from '../i18n'
 interface Props {
   state: string | undefined
   reasonCode?: string
+  detailKey?: string
   /** Show label text next to the symbol. */
   showLabel?: boolean
   className?: string
@@ -28,6 +30,7 @@ const toneClass: Record<string, string> = {
 export default function CapabilityStateIndicator({
   state,
   reasonCode,
+  detailKey,
   showLabel = false,
   className = '',
   showRawReasonInTooltip = true,
@@ -37,6 +40,7 @@ export default function CapabilityStateIndicator({
   const tone = capabilityStateTone(state)
   const label = t(capabilityStateLabelKey(state))
   const reasonKey = reasonCodeLabelKey(reasonCode)
+  const resolvedDetailKey = capabilityDetailKey(detailKey)
   let tip = label
   if (reasonKey) {
     // unknown reason already interpolates {code}; do not append the code again.
@@ -47,6 +51,9 @@ export default function CapabilityStateIndicator({
     tip = `${label}: ${reasonText}`
   } else if (reasonCode && showRawReasonInTooltip) {
     tip = `${label} (${reasonCode})`
+  }
+  if (resolvedDetailKey) {
+    tip = `${tip} — ${t(resolvedDetailKey)}`
   }
 
   return (
