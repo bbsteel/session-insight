@@ -808,6 +808,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
     // Brief grace after each write: xterm/async fold rewrites can emit lagging
     // bottom-scroll events that would otherwise clear openAtTop too early.
     let openAtTopGraceUntil = 0
+    let readingGestureGeneration = 0
     let disposeReadingGestures: (() => void) | undefined
     let disposeSearchResultsRef: { dispose(): void } | null = null
     let cancelSearchChromeRef: (() => void) | null = null
@@ -2675,6 +2676,7 @@ const snapshotTerminal = () => {
             // only blocks the "already at bottom" heuristic so a post-write
             // park does not defeat open-at-top on first load.
             const pinBottom = followOutputRef.current || (!openAtTop && buf.viewportY >= buf.baseY)
+            const gestureGeneration = readingGestureGeneration
             if (pinBottom) openAtTop = false
 
             // Pure append: rendering is deterministic, so as long as nothing
@@ -2694,8 +2696,10 @@ const snapshotTerminal = () => {
                 queueMetrics()
                 resolve()
               }))
-              if (pinBottom) term.scrollToBottom()
-              else if (openAtTop) term.scrollToLine(0)
+              if (gestureGeneration === readingGestureGeneration) {
+                if (pinBottom) term.scrollToBottom()
+                else if (openAtTop) term.scrollToLine(0)
+              }
               return 'appended'
             }
 
@@ -2704,6 +2708,10 @@ const snapshotTerminal = () => {
             rawAnsi = ansi
             foldView = collapsedKeys.size > 0 ? composeFoldView(rawAnsi, foldRanges, collapsedKeys, translatorRef.current('terminal.lines')) : null
             await new Promise<void>(resolve => writeComposed(() => {
+              if (gestureGeneration !== readingGestureGeneration) {
+                resolve()
+                return
+              }
               if (pinBottom) {
                 openAtTop = false
                 term.scrollToBottom()
@@ -2753,6 +2761,7 @@ const snapshotTerminal = () => {
       // Scrolling upward also pauses live follow so the next update cannot
       // pull the reader back to the tail.
       const releaseInitialPosition = () => {
+        readingGestureGeneration++
         openAtTop = false
         pendingInitialAnchor = null
         pendingInitialScrollLine = null
@@ -2764,7 +2773,7 @@ const snapshotTerminal = () => {
         onFollowDisableRef.current?.()
       }
       const onReadingWheel = (event: WheelEvent) => {
-        if (event.deltaY === 0) return
+        if (event.deltaY === 0 || event.ctrlKey) return
         releaseInitialPosition()
         if (event.deltaY < 0) pauseFollowForReading()
       }

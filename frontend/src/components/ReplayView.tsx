@@ -434,6 +434,15 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const [restoreViewportAnchor, setRestoreViewportAnchor] = useState<ViewportAnchor | null>(null)
   // Initial render still streaming: drives the header status chip's 加载中 state.
   const [terminalLoading, setTerminalLoading] = useState(true)
+  const [backgroundReadsSessionId, setBackgroundReadsSessionId] = useState<string | null>(null)
+  const backgroundReadsReady = !terminalLoading || backgroundReadsSessionId === sessionId
+  // Give the transcript a head start, but ensure a slow or stalled stream
+  // cannot indefinitely prevent independent metadata requests.
+  useEffect(() => {
+    if (!sessionId || session?.id !== sessionId || !terminalLoading) return
+    const timer = window.setTimeout(() => setBackgroundReadsSessionId(sessionId), 1500)
+    return () => window.clearTimeout(timer)
+  }, [sessionId, session?.id, terminalLoading])
   // Current session id as a ref so the terminal's cleanup-time anchor report
   // (which echoes its own sessionId) can tell a same-session unmount from a
   // switch-away.
@@ -688,7 +697,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   }, [registerMatchers])
 
   // Fold ranges extracted from positions; TerminalPanel owns collapse state.
-  const folds = useMemo(() => foldsFromPositions(positionsData?.positions), [positionsData])
+  const folds = useMemo(() => foldsFromPositions(terminalLoading ? undefined : positionsData?.positions), [positionsData, terminalLoading])
   const handleFoldChange = useCallback(() => setFoldVersion(v => v + 1), [])
   const turns = useMemo(() => session?.turns ?? [], [session?.turns])
   const rolledBackTurns = useMemo(
@@ -786,8 +795,10 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       const rev = await fetchLiveRevision(sessionId).catch(() => null)
       if (stopped) return
       if (rev === null) return // unsupported → no live tail for this agent
-      if (lastRev !== null && rev !== lastRev) {
-        lastRevChangeAt = Date.now()
+      if (lastRev === null || rev !== lastRev) {
+        // The source may have grown while the initial ANSI was streaming.
+        // Reconcile before treating the first observed revision as current.
+        if (lastRev !== null) lastRevChangeAt = Date.now()
         staleRowCleaned = false
         const result = await termControlRef.current?.refreshContent().catch(() => 'unchanged' as const)
         if (!stopped && result && result !== 'unchanged') {
@@ -1016,17 +1027,22 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         returnToParentSession()
         return
       }
+      if (!sessionId) return
+      if (terminalLoading || positionsData?.session_id !== sessionId || !termControlRef.current) {
+        pendingCollabJumpRef.current = { sessionId, anchor, targetKind }
+        return
+      }
       jumpToCollabAnchor(anchor, targetKind)
     },
-    [viewingChildSession, childContext, returnToParentSession, jumpToCollabAnchor],
+    [viewingChildSession, childContext, returnToParentSession, sessionId, terminalLoading, positionsData, jumpToCollabAnchor],
   )
   useEffect(() => {
     const pending = pendingCollabJumpRef.current
     if (!pending || viewingChildSession || sessionId !== pending.sessionId) return
-    if (!positionsData || positionsData.session_id !== sessionId) return
+    if (terminalLoading || !positionsData || positionsData.session_id !== sessionId || !termControlRef.current) return
     pendingCollabJumpRef.current = null
     jumpToCollabAnchor(pending.anchor, pending.targetKind)
-  }, [sessionId, viewingChildSession, positionsData, jumpToCollabAnchor])
+  }, [sessionId, viewingChildSession, positionsData, terminalLoading, jumpToCollabAnchor])
 
   // Locate a Diff-modal edit in the terminal: same contract as the collab
   // jump — open collapsed ancestor folds first, then resolve the position
@@ -1838,6 +1854,10 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     fetchSession(sessionId)
       .then(data => {
         if (cancelled) return
+        if (sessionDetailRef.current?.id === sessionId) {
+          setSession(data)
+          return
+        }
         // Reset view state in the same commit as the session swap so the
         // outgoing view stays untouched until the new one is ready.
         visibleRangeRef.current = undefined
@@ -1856,6 +1876,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         setRestoreScrollLine(saved?.viewportLine ?? null)
         setRestoreViewportAnchor(saved?.viewportAnchor ?? null)
         setTerminalLoading(true)
+        setBackgroundReadsSessionId(null)
         setCollabStatus({ kind: 'loading' })
         setSession(data)
       })
@@ -1865,18 +1886,18 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   }, [sessionId])
 
   useEffect(() => {
-    if (!sessionId || session?.id !== sessionId || (viewMode === 'terminal' && terminalLoading)) return
+    if (!sessionId || session?.id !== sessionId || (viewMode === 'terminal' && !backgroundReadsReady)) return
     let cancelled = false
     fetchSessionEdits(sessionId)
       .then(data => { if (!cancelled) setEdits(data) })
       .catch(() => { if (!cancelled) setEdits([]) })
     return () => { cancelled = true }
-  }, [sessionId, session?.id, terminalLoading, viewMode])
+  }, [sessionId, session?.id, backgroundReadsReady, viewMode])
 
   // Build navigation positions after the initial transcript has arrived.
   // Poll on 202 until ready without blocking display or scrolling.
   useEffect(() => {
-    if (!sessionId || session?.id !== sessionId || terminalCols === null || terminalLoading) return
+    if (!sessionId || session?.id !== sessionId || terminalCols === null || !backgroundReadsReady) return
     let cancelled = false
 
     const poll = () => {
@@ -1907,7 +1928,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     // contentVersion: live tail grew the render → position cache rebuilds
     // under the new revision, so refetch (202-polling included).
     // tsKinds: 时间戳选项改变布局,渲染与 positions 必须成对刷新。
-  }, [sessionId, session?.id, terminalCols, contentVersion, tsKinds, terminalLoading])
+  }, [sessionId, session?.id, terminalCols, contentVersion, tsKinds, backgroundReadsReady])
 
   // Translate terminal scroll events into ScrollMetrics + visibleRange so that
   // MiniMap stays in sync even though there's no DOM scroller to observe.
