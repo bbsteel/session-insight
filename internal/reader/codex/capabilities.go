@@ -27,7 +27,7 @@ func Capabilities() capability.AgentCapabilities {
 			ModelFlag:    "-m",
 		},
 		Capabilities: map[capability.CapabilityID]capability.CapabilityDeclaration{
-			capability.CapabilityDiscovery:   capability.Exact(),
+			capability.CapabilityDiscovery: capability.Exact(),
 			capability.CapabilityReplay: {
 				State:     capability.CapabilityExact,
 				DetailKey: "capability.detail.codex.replay_reasoning",

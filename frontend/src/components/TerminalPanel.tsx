@@ -224,11 +224,8 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
   // Chinese falls back to a system font whose advance isn't exactly 2 cells),
   // so we surface a dismissible hint. WebGL users never see it.
   const [webglDegraded, setWebglDegraded] = useState(false)
-  // True until the session's first content has been written to the terminal.
-  // Drives a loading overlay so a cold open (or a switch from a session with
-  // no terminal) shows an explicit loading state instead of a blank
-  // background-colored area. Session switches with an existing terminal keep
-  // the previous content under the anti-flicker snapshot instead.
+  // Show the loading overlay until the selected session's first visible
+  // terminal rows are painted, including on an in-place session switch.
   const [awaitingFirstPaint, setAwaitingFirstPaint] = useState(true)
   // Ref mirror read inside the mount effect's write callbacks (the state
   // itself would be stale there).
@@ -811,6 +808,8 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
     // Brief grace after each write: xterm/async fold rewrites can emit lagging
     // bottom-scroll events that would otherwise clear openAtTop too early.
     let openAtTopGraceUntil = 0
+    let readingGestureGeneration = 0
+    let disposeReadingGestures: (() => void) | undefined
     let disposeSearchResultsRef: { dispose(): void } | null = null
     let cancelSearchChromeRef: (() => void) | null = null
 
@@ -2139,7 +2138,11 @@ const snapshotTerminal = () => {
               if (!isCurrent()) return
               streamedLineEstimate += estimateRenderedLineCount(chunk, cols)
               growScrollback(streamedLineEstimate)
+              if (awaitingFirstPaintRef.current && hasVisibleText(chunk)) {
+                visibleWritePending = true
+              }
               await writeChunk(chunk)
+              if (!isCurrent()) return
               queueMetrics()
               if (firstChunk) {
                 firstChunk = false
@@ -2148,12 +2151,6 @@ const snapshotTerminal = () => {
                   bytes: chunk.length,
                   cols,
                 })
-              }
-              // Reveal the buffer only once visible text exists (the first
-              // chunks can be pure ANSI setup) AND xterm has rendered it: the
-              // overlay is dropped from the onRender hook below.
-              if (awaitingFirstPaintRef.current && hasVisibleText(chunk)) {
-                visibleWritePending = true
               }
               // xterm parks at the tail while large writes arrive. Keep the
               // first screen visible so streaming improves perceived load.
@@ -2668,8 +2665,10 @@ const snapshotTerminal = () => {
           },
           refreshContent: async () => {
             if (!hasWrittenOnce || currentCols === 0) return 'unchanged'
-            const ansi = await fetchRenderANSI(activeSessionId, currentCols, tsKinds)
-            if (disposed || ansi === rawAnsi) return 'unchanged'
+            const requestedSessionId = activeSessionId
+            const requestedGeneration = renderGeneration
+            const ansi = await fetchRenderANSI(requestedSessionId, currentCols, tsKinds)
+            if (disposed || requestedSessionId !== activeSessionId || requestedGeneration !== renderGeneration || ansi === rawAnsi) return 'unchanged'
             const buf = term.buffer.active
             // Pin to bottom when already there, or when live-follow is on
             // (explicit tail -f mode for active sessions).
@@ -2677,6 +2676,7 @@ const snapshotTerminal = () => {
             // only blocks the "already at bottom" heuristic so a post-write
             // park does not defeat open-at-top on first load.
             const pinBottom = followOutputRef.current || (!openAtTop && buf.viewportY >= buf.baseY)
+            const gestureGeneration = readingGestureGeneration
             if (pinBottom) openAtTop = false
 
             // Pure append: rendering is deterministic, so as long as nothing
@@ -2696,8 +2696,10 @@ const snapshotTerminal = () => {
                 queueMetrics()
                 resolve()
               }))
-              if (pinBottom) term.scrollToBottom()
-              else if (openAtTop) term.scrollToLine(0)
+              if (gestureGeneration === readingGestureGeneration) {
+                if (pinBottom) term.scrollToBottom()
+                else if (openAtTop) term.scrollToLine(0)
+              }
               return 'appended'
             }
 
@@ -2706,6 +2708,10 @@ const snapshotTerminal = () => {
             rawAnsi = ansi
             foldView = collapsedKeys.size > 0 ? composeFoldView(rawAnsi, foldRanges, collapsedKeys, translatorRef.current('terminal.lines')) : null
             await new Promise<void>(resolve => writeComposed(() => {
+              if (gestureGeneration !== readingGestureGeneration) {
+                resolve()
+                return
+              }
               if (pinBottom) {
                 openAtTop = false
                 term.scrollToBottom()
@@ -2750,6 +2756,45 @@ const snapshotTerminal = () => {
           }
         }
       })
+
+      // Release the initial top pin before xterm processes a reading gesture.
+      // Scrolling upward also pauses live follow so the next update cannot
+      // pull the reader back to the tail.
+      const releaseInitialPosition = () => {
+        readingGestureGeneration++
+        openAtTop = false
+        pendingInitialAnchor = null
+        pendingInitialScrollLine = null
+        removeSnapshot?.()
+      }
+      const pauseFollowForReading = () => {
+        if (!followOutputRef.current) return
+        followOutputRef.current = false
+        onFollowDisableRef.current?.()
+      }
+      const onReadingWheel = (event: WheelEvent) => {
+        if (event.deltaY === 0 || event.ctrlKey) return
+        releaseInitialPosition()
+        if (event.deltaY < 0) pauseFollowForReading()
+      }
+      const onReadingPointer = (event: PointerEvent) => {
+        if (!(event.target instanceof Element) || !event.target.closest('.scrollbar, .xterm-viewport')) return
+        releaseInitialPosition()
+        pauseFollowForReading()
+      }
+      const onReadingKey = (event: KeyboardEvent) => {
+        if (!event.shiftKey || !['PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return
+        releaseInitialPosition()
+        if (event.key === 'PageUp' || event.key === 'Home') pauseFollowForReading()
+      }
+      container.addEventListener('wheel', onReadingWheel, { capture: true, passive: true })
+      container.addEventListener('pointerdown', onReadingPointer, true)
+      container.addEventListener('keydown', onReadingKey, true)
+      disposeReadingGestures = () => {
+        container.removeEventListener('wheel', onReadingWheel, true)
+        container.removeEventListener('pointerdown', onReadingPointer, true)
+        container.removeEventListener('keydown', onReadingKey, true)
+      }
 
       disposeOnScroll = term.onScroll(() => {
         // User (or intentional programmatic) scroll away from the top ends
@@ -2871,10 +2916,8 @@ const snapshotTerminal = () => {
         }
       }
 
-      // In-place session switch: keep the terminal (and the outgoing screen,
-      // covered by the anti-flicker snapshot) mounted while the new session's
-      // render streams in, so selecting another session never shows a blank
-      // terminal.
+      // Keep the terminal mounted on session switches and reveal the new
+      // transcript as soon as its first visible rows are painted.
       switchSessionRef.current = (nextSessionId: string) => {
         if (disposed || nextSessionId === activeSessionId) return
         // Preserve the outgoing session's viewport anchor before resetting
@@ -2914,13 +2957,9 @@ const snapshotTerminal = () => {
         renderInFlight = false
         foldRecomposeDeferred = false
         visibleWritePending = false
-        // Cover the swap with a snapshot of the outgoing screen; the new
-        // session's first paint (scheduleFinishPaint) removes it. If the
-        // snapshot could not be taken, fall back to the loading overlay so
-        // the swap never exposes a blank background-colored terminal.
-        if (hasWrittenOnce) snapshotTerminal()
-        awaitingFirstPaintRef.current = removeSnapshot === null
-        setAwaitingFirstPaint(awaitingFirstPaintRef.current)
+        removeSnapshot?.()
+        awaitingFirstPaintRef.current = true
+        setAwaitingFirstPaint(true)
         rawAnsi = ''
         foldView = null
         foldRanges = []
@@ -2981,6 +3020,7 @@ const snapshotTerminal = () => {
       if (finishPaintTimeout) clearTimeout(finishPaintTimeout)
       if (hardRepaintTimer) clearTimeout(hardRepaintTimer)
       observer?.disconnect()
+      disposeReadingGestures?.()
       disposeOnFirstPaint?.dispose()
       disposeOnScroll?.dispose()
       disposeOnSelectionChange?.dispose()
@@ -3082,6 +3122,7 @@ const snapshotTerminal = () => {
             position: 'absolute',
             inset: 0,
             zIndex: 6,
+            pointerEvents: 'none',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
