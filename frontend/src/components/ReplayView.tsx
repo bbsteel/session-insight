@@ -211,10 +211,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // no replacement /render?cols= request is triggered by toggling it.
   const [collabStatus, setCollabStatus] = useState<CollaborationDockStatus>({ kind: 'loading' })
   const collabEtagRef = useRef<string | null>(null)
-  // Session whose collaboration graph was prefetched alongside its detail:
-  // lets the session-swap commit carry the dock graph too, with no loading
-  // flash between sessions.
-  const collabPrefetchedSessionRef = useRef<string>('')
   // Generation counter: the last-started request always wins, so an
   // out-of-order live ping can never clobber newer data.
   const collabGenRef = useRef(0)
@@ -767,7 +763,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // agents without live-revision support (404 → null).
   const [contentVersion, setContentVersion] = useState(0)
   useEffect(() => {
-    if (!sessionId || viewMode !== 'terminal') return
+    if (!sessionId || viewMode !== 'terminal' || session?.id !== sessionId || terminalLoading) return
     let stopped = false
     let lastRev: number | null = null
     // Anchor expiry to the source-backed session timestamp. Starting this at
@@ -814,13 +810,17 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     void tick()
     return () => { stopped = true; clearTimeout(timer) }
-  }, [sessionId, viewMode, session?.id, session?.updated_at])
+  }, [sessionId, viewMode, session?.id, session?.updated_at, terminalLoading])
 
   // Content grew: refresh the turn list / header stats (and the live badge).
   useEffect(() => {
-    if (contentVersion === 0 || !sessionId) return
-    fetchSession(sessionId).then(setSession).catch(() => {})
-  }, [contentVersion, sessionId])
+    if (contentVersion === 0 || !sessionId || session?.id !== sessionId) return
+    let cancelled = false
+    fetchSession(sessionId)
+      .then(data => { if (!cancelled) setSession(data) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [contentVersion, sessionId, session?.id])
 
   // 活跃徽标的客户端衰减时钟（与 Sidebar 同一套 isSessionLive 判定）。
   // 只在快照仍为活跃时才 tick——停在旧会话上不必每分钟重渲染整棵树。
@@ -849,16 +849,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   const collabAgentType = session && session.id === sessionId ? session.agent_type : null
   useEffect(() => {
     const gen = ++collabGenRef.current
-    if (!sessionId || !collabAgentType) {
-      // Keep the outgoing session's state while the next session detail is
-      // still loading: the outgoing view is still on screen and the swap
-      // commit carries the prefetched graph.
-      return
-    }
-    if (collabPrefetchedSessionRef.current === sessionId) {
-      collabPrefetchedSessionRef.current = ''
-      return
-    }
+    if (!sessionId || !collabAgentType) return
     collabEtagRef.current = null
     const ctrl = new AbortController()
     setCollabStatus({ kind: 'loading' })
@@ -1844,22 +1835,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     if (!sessionId) { setSession(null); setEdits([]); return }
     setLoading(true)
     let cancelled = false
-    const ctrl = new AbortController()
     fetchSession(sessionId)
-      .then(async data => {
-        if (cancelled) return
-        // Prefetch the collaboration graph so the session swap commit carries
-        // the dock state too (no loading flash while selecting a session).
-        type Prefetched = { detail: CollaborationDetailResponse; etag: string | null } | { error: string }
-        let prefetched: Prefetched | null = null
-        try {
-          const res = await fetchCollaborationDetail(sessionId, data.agent_type, { signal: ctrl.signal })
-          if (cancelled) return
-          if (res !== 'not-modified') prefetched = { detail: res.detail, etag: res.etag }
-        } catch (err) {
-          if (cancelled) return
-          prefetched = { error: err instanceof APIError ? err.code : 'request_failed' }
-        }
+      .then(data => {
         if (cancelled) return
         // Reset view state in the same commit as the session swap so the
         // outgoing view stays untouched until the new one is ready.
@@ -1869,6 +1846,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         clearTimeout(pollTimerRef.current)
         setTerminalCols(null)
         setPositionsData(null)
+        setEdits([])
         setPositionsBuilding(false)
         // Restore the incoming session's view memory in the swap commit so the
         // outgoing view stays untouched until the new session is ready.
@@ -1878,31 +1856,27 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         setRestoreScrollLine(saved?.viewportLine ?? null)
         setRestoreViewportAnchor(saved?.viewportAnchor ?? null)
         setTerminalLoading(true)
-        if (prefetched && 'detail' in prefetched) {
-          collabPrefetchedSessionRef.current = sessionId
-          collabEtagRef.current = prefetched.etag
-          setCollabStatus({ kind: 'ready', detail: prefetched.detail })
-        } else if (prefetched && 'error' in prefetched) {
-          collabPrefetchedSessionRef.current = sessionId
-          setCollabStatus({ kind: 'error', code: prefetched.error })
-        }
+        setCollabStatus({ kind: 'loading' })
         setSession(data)
       })
       .catch(console.error)
       .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true; ctrl.abort() }
+    return () => { cancelled = true }
   }, [sessionId])
 
   useEffect(() => {
-    if (!sessionId) return
+    if (!sessionId || session?.id !== sessionId || (viewMode === 'terminal' && terminalLoading)) return
+    let cancelled = false
     fetchSessionEdits(sessionId)
-      .then(setEdits)
-      .catch(() => setEdits([]))
-  }, [sessionId])
+      .then(data => { if (!cancelled) setEdits(data) })
+      .catch(() => { if (!cancelled) setEdits([]) })
+    return () => { cancelled = true }
+  }, [sessionId, session?.id, terminalLoading, viewMode])
 
-  // Fetch positions once terminal cols are stable. Polls on 202 until ready.
+  // Build navigation positions after the initial transcript has arrived.
+  // Poll on 202 until ready without blocking display or scrolling.
   useEffect(() => {
-    if (!sessionId || terminalCols === null) return
+    if (!sessionId || session?.id !== sessionId || terminalCols === null || terminalLoading) return
     let cancelled = false
 
     const poll = () => {
@@ -1933,7 +1907,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     // contentVersion: live tail grew the render → position cache rebuilds
     // under the new revision, so refetch (202-polling included).
     // tsKinds: 时间戳选项改变布局,渲染与 positions 必须成对刷新。
-  }, [sessionId, terminalCols, contentVersion, tsKinds])
+  }, [sessionId, session?.id, terminalCols, contentVersion, tsKinds, terminalLoading])
 
   // Translate terminal scroll events into ScrollMetrics + visibleRange so that
   // MiniMap stays in sync even though there's no DOM scroller to observe.
