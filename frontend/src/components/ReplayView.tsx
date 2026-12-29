@@ -48,7 +48,7 @@ import {
   type TokenDisplayMode,
 } from '../tokenDisplayPrefs'
 import { formatDate, formatNumber, useI18n, type Locale } from '../i18n'
-import { openOnModifiedClick } from '../sessionLink'
+import { openOnModifiedClick, rightNavPanelInset } from '../sessionLink'
 import ResumeTerminalControl from './ResumeTerminalControl'
 import { SearchIcon } from './icons'
 
@@ -117,7 +117,8 @@ interface Props {
   // Root ancestor of a subagent session opened from global search: drives the
   // same back-to-parent breadcrumb as dock navigation.
   searchRootRef?: { sessionId: string; childAgentType: string; root: { id: string; agentType: string; name: string } } | null
-  onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string) => void
+  onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => void
+  onSessionAgentResolved?: (id: string, agentType: string) => void
   onHome?: () => void
   onOpenCodingQuotas?: () => void
   bookmarkChange?: BookmarkChange | null
@@ -157,8 +158,10 @@ function OverviewButton({ onHome }: { onHome?: () => void }) {
   )
 }
 
-export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange, searchTarget, searchRootRef, onSelect, onHome, onOpenCodingQuotas, bookmarkChange, onBookmarkChange }: Props) {
+export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange, searchTarget, searchRootRef, onSelect, onSessionAgentResolved, onHome, onOpenCodingQuotas, bookmarkChange, onBookmarkChange }: Props) {
   const { locale, t } = useI18n()
+  const onSessionAgentResolvedRef = useRef(onSessionAgentResolved)
+  onSessionAgentResolvedRef.current = onSessionAgentResolved
   const [session, setSession] = useState<SessionDetail | null>(null)
   const [capPanelOpen, setCapPanelOpen] = useState(false)
   const [recordPanelOpen, setRecordPanelOpen] = useState(false)
@@ -340,24 +343,25 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   }, [sessionId])
   const returnToParentSession = useCallback(() => {
     setChildContext(ctx => {
-      if (ctx) onSelect?.(ctx.parentId, ctx.parentAgentType)
+      if (ctx) onSelect?.(ctx.parentId, ctx.parentAgentType || session?.agent_type)
       return null
     })
-  }, [onSelect])
+  }, [onSelect, session?.agent_type])
   const openBackingSession = useCallback(
     (id: string, agentType: string, _label: string) => {
       if (!sessionId || !session || id === sessionId) return
+      const resolvedAgent = agentType || session.agent_type
       // While a child is open the dock lists the parent's sub-sessions, so a
       // sibling switch keeps the same root/parent context.
       if (viewingChildSession && childContext) {
         setChildContext({
           childId: id,
-          childAgentType: agentType,
+          childAgentType: resolvedAgent,
           parentId: childContext.parentId,
           parentAgentType: childContext.parentAgentType,
           parentLabel: childContext.parentLabel,
         })
-        onSelect?.(id, agentType)
+        onSelect?.(id, resolvedAgent)
         return
       }
       if (collabDisplayStatus.kind === 'ready' && collabDisplayStatus.detail.root_session_id === sessionId) {
@@ -369,12 +373,12 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       }
       setChildContext({
         childId: id,
-        childAgentType: agentType,
+        childAgentType: resolvedAgent,
         parentId: sessionId,
         parentAgentType: session.agent_type,
         parentLabel: session.name || sessionId,
       })
-      onSelect?.(id, agentType)
+      onSelect?.(id, resolvedAgent)
     },
     [sessionId, session, onSelect, viewingChildSession, childContext, collabDisplayStatus],
   )
@@ -1854,6 +1858,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     fetchSession(sessionId)
       .then(data => {
         if (cancelled) return
+        if (data.agent_type) onSessionAgentResolvedRef.current?.(data.id, data.agent_type)
         if (sessionDetailRef.current?.id === sessionId) {
           setSession(data)
           return
@@ -2610,7 +2615,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               controlRef={termControlRef}
               refreshToken={foldVersion}
               focusToken={searchFocusToken}
-              rightInset={navPinned && (showUserPanel || showToolPanel || showOutlinePanel) ? navPanelWidth : 0}
+              rightInset={rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth })}
               onClose={() => setSearchOpen(false)}
             />
           )}
@@ -2654,7 +2659,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
                   : 'border-[var(--border-default)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
               }`}
               style={{
-                right: 12 + (navPinned && (showUserPanel || showToolPanel) ? navPanelWidth : 0),
+                right: 12 + rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth }),
               }}
               title={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
               aria-pressed={followOutput}
