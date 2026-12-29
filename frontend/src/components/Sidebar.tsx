@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { clampContextMenuPosition, type OverlayPosition } from '../overlayPosition'
-import { addBookmark, fetchAgents, fetchResumePlan, fetchSearch, fetchSessions, fetchVersion, removeBookmark, updateBookmarkNote, watchSessionsChanged } from '../api'
+import { addBookmark, deleteSession, fetchAgents, fetchResumePlan, fetchSearch, fetchSessions, fetchVersion, removeBookmark, updateBookmarkNote, watchSessionsChanged } from '../api'
 import type { AgentInfo, ResumePlan, SessionSummary } from '../types'
 import { applyBookmarkChange, type BookmarkChange } from '../bookmarkState'
 import AgentFilter from './AgentFilter'
@@ -10,6 +10,7 @@ import ModelFilter, { type ModelEntry } from './ModelFilter'
 import AgentIcon from './AgentIcon'
 import BookmarkNoteEditor, { type BookmarkNoteAnchor, type BookmarkNoteTarget } from './BookmarkNoteEditor'
 import ChangeRequestLookupDialog from './ChangeRequestLookupDialog'
+import { useConfirm } from './ConfirmDialog'
 import DeleteSessionDialog from './DeleteSessionDialog'
 import ExportImportModal from './ExportImportModal'
 import InstantTooltip from './InstantTooltip'
@@ -35,6 +36,21 @@ import {
   type RestorableSidebarFilters,
   type SidebarFilterState,
 } from '../sidebarFilterState'
+import {
+  SIDEBAR_SORT_KEY,
+  buildSidebarVirtualRows,
+  findNextSessionRowIndex,
+  findSessionRowIndex,
+  getOrderedVisibleSessionKeys,
+  parseSidebarSortMode,
+  pruneBatchSelection,
+  selectAllBatchKeys,
+  sessionItemKey,
+  sidebarVirtualRowKey,
+  toggleBatchSelection,
+  type SidebarSortMode,
+  type SidebarVirtualRow,
+} from '../sidebarOrganization'
 
 const SIDEBAR_WIDTH_KEY = 'sidebar-width'
 const VIRTUOSO_COMPONENTS = { Footer: () => <div className="h-4" /> }
@@ -76,17 +92,24 @@ interface SidebarProps {
 
 export default function Sidebar({ selectedId, selectedAgentType, focusTarget, onSelect, onHome, onHide, sessionListShortcut, bookmarkChange, onBookmarkChange, onSessionDeleted }: SidebarProps) {
   const { locale, t } = useI18n()
+  const { confirm, confirmDialog } = useConfirm()
   const [now, setNow] = useState(Date.now())
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [disconnected, setDisconnected] = useState(false)
   const [query, setQuery] = useState('')
+  const [sortMode, setSortMode] = useState<SidebarSortMode>(() => parseSidebarSortMode(readStorage(SIDEBAR_SORT_KEY)))
+  const [batchMode, setBatchMode] = useState(false)
+  const [batchSelectedKeys, setBatchSelectedKeys] = useState<Set<string>>(() => new Set())
+  const [batchAnchorKey, setBatchAnchorKey] = useState<string | null>(null)
+  const [batchBusy, setBatchBusy] = useState(false)
   // 消息内容命中的会话集合（服务端 FTS）。列表 payload 不再携带 preview
   // 文本，内容匹配交给已有的 /api/search；null 表示无内容搜索结果可用，
   // 过滤时只按本地元数据字段匹配。
   const [contentHits, setContentHits] = useState<Set<string> | null>(null)
   const [showExportImport, setShowExportImport] = useState(false)
+  const [exportSessionsOverride, setExportSessionsOverride] = useState<SessionSummary[] | null>(null)
   const [showChangeRequestLookup, setShowChangeRequestLookup] = useState(false)
   const [version, setVersion] = useState('')
 
@@ -187,7 +210,10 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
 
   useEffect(() => {
     const openChangeRequestLookup = () => setShowChangeRequestLookup(true)
-    const openExportImport = () => setShowExportImport(true)
+    const openExportImport = () => {
+      setExportSessionsOverride(null)
+      setShowExportImport(true)
+    }
     window.addEventListener('si-open-change-request-lookup', openChangeRequestLookup)
     window.addEventListener('si-open-export-import', openExportImport)
     return () => {
@@ -558,6 +584,21 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     setRestorableFilters(null)
   }, [restorableFilters])
 
+  const handleSortChange = useCallback((next: SidebarSortMode) => {
+    setSortMode(next)
+    writeStorage(SIDEBAR_SORT_KEY, next)
+  }, [])
+
+  const toggleBatchMode = useCallback(() => {
+    setBatchMode(prev => {
+      if (prev) {
+        setBatchSelectedKeys(new Set())
+        setBatchAnchorKey(null)
+      }
+      return !prev
+    })
+  }, [])
+
   const filtered = useMemo(() => {
     const activeFilters: SidebarFilterState = {
       agentFilter,
@@ -566,10 +607,35 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
       bookmarksOnly,
       query,
     }
-    return sessions
-      .filter(s => sessionMatchesSidebarFilters(s, activeFilters, contentHits))
-      .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
+    return sessions.filter(s => sessionMatchesSidebarFilters(s, activeFilters, contentHits))
   }, [sessions, query, agentFilter, projectFilter, modelFilter, bookmarksOnly, contentHits])
+
+  const virtualRows = useMemo(
+    () => buildSidebarVirtualRows(filtered, sortMode, now, isSessionLive),
+    [filtered, sortMode, now],
+  )
+
+  const orderedVisibleSessions = useMemo(
+    () => virtualRows
+      .filter((row): row is Extract<SidebarVirtualRow<SessionSummary>, { kind: 'session' }> => row.kind === 'session')
+      .map(row => row.session),
+    [virtualRows],
+  )
+
+  const orderedVisibleKeys = useMemo(
+    () => getOrderedVisibleSessionKeys(virtualRows),
+    [virtualRows],
+  )
+
+  const effectiveBatchSelectedKeys = useMemo(
+    () => pruneBatchSelection(batchSelectedKeys, orderedVisibleKeys),
+    [batchSelectedKeys, orderedVisibleKeys],
+  )
+
+  const batchSelectedSessions = useMemo(
+    () => orderedVisibleSessions.filter(s => effectiveBatchSelectedKeys.has(sessionItemKey(s))),
+    [orderedVisibleSessions, effectiveBatchSelectedKeys],
+  )
 
   const bookmarkCount = useMemo(
     () => sessions.reduce((count, session) => count + Number(session.bookmarked), 0),
@@ -581,11 +647,11 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   // Prefer the focused sidebar session for export pre-check (only if still in the filtered list).
   const exportPreferred = useMemo(() => {
     if (!selectedId) return null
-    const match = filtered.find(
+    const match = orderedVisibleSessions.find(
       s => s.id === selectedId && (!selectedAgentType || s.agent_type === selectedAgentType),
     )
     return match ? { id: match.id, agent_type: match.agent_type } : null
-  }, [filtered, selectedId, selectedAgentType])
+  }, [orderedVisibleSessions, selectedId, selectedAgentType])
 
   // A global-search result can be hidden by the sidebar's current filters and
   // by virtual scrolling. Relax ONLY the filter(s) that hide it, snapshot the
@@ -620,30 +686,186 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     }
   }, [focusTarget, sessions, loading])
 
-  useEffect(() => {
-    if (!focusTarget) return
-    const index = filtered.findIndex(s => s.id === focusTarget.id && s.agent_type === focusTarget.agentType)
-    if (index < 0) return
-
-    listRef.current?.scrollIntoView({ index, align: 'center', behavior: 'auto' })
+  const focusSessionButton = useCallback((session: Pick<SessionSummary, 'id' | 'agent_type'>) => {
     let frame = 0
     const focusRow = () => {
-      const row = asideRef.current?.querySelectorAll<HTMLButtonElement>('button[data-session-id]')
-      const button = [...(row ?? [])].find(item => item.dataset.sessionId === focusTarget.id && item.dataset.agentType === focusTarget.agentType)
+      const buttons = asideRef.current?.querySelectorAll<HTMLButtonElement>('button[data-session-id]')
+      const button = [...(buttons ?? [])].find(
+        item => item.dataset.sessionId === session.id && item.dataset.agentType === session.agent_type,
+      )
       if (button) {
         button.focus({ preventScroll: true })
-      } else if (frame++ < 3) {
+      } else if (frame++ < 6) {
         requestAnimationFrame(focusRow)
       }
     }
     requestAnimationFrame(focusRow)
-  }, [filtered, focusTarget])
+  }, [])
+
+  useEffect(() => {
+    if (!focusTarget) return
+    const index = findSessionRowIndex(virtualRows, focusTarget)
+    if (index < 0) return
+
+    listRef.current?.scrollIntoView({ index, align: 'center', behavior: 'auto' })
+    focusSessionButton({ id: focusTarget.id, agent_type: focusTarget.agentType })
+  }, [virtualRows, focusTarget, focusSessionButton])
 
   // 只有后端 reader 声明了删除能力（can_delete）的 agent 才显示删除入口。
   const deletableAgents = useMemo(
     () => new Set((agents ?? []).filter(a => a.can_delete).map(a => a.type)),
     [agents],
   )
+
+  const deletableBatchSelected = useMemo(
+    () => batchSelectedSessions.filter(s => deletableAgents.has(s.agent_type)),
+    [batchSelectedSessions, deletableAgents],
+  )
+
+  const openSessionBySummary = useCallback((session: SessionSummary) => {
+    const trimmedQuery = query.trim()
+    if (trimmedQuery) {
+      onSelect(session.id, session.agent_type, false, trimmedQuery)
+    } else {
+      onSelect(session.id, session.agent_type)
+    }
+  }, [onSelect, query])
+
+  const handleSessionRowKeyDown = useCallback((
+    e: React.KeyboardEvent,
+    rowIndex: number,
+    session: SessionSummary,
+    allowEnterOpen: boolean,
+  ) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const nextIndex = findNextSessionRowIndex(virtualRows, rowIndex, e.key === 'ArrowDown' ? 1 : -1)
+      if (nextIndex >= 0 && nextIndex !== rowIndex) {
+        const nextRow = virtualRows[nextIndex]
+        if (nextRow?.kind === 'session') {
+          listRef.current?.scrollIntoView({ index: nextIndex, behavior: 'auto' })
+          focusSessionButton(nextRow.session)
+        }
+      }
+      return
+    }
+    if (allowEnterOpen && e.key === 'Enter') {
+      e.preventDefault()
+      openSessionBySummary(session)
+    }
+  }, [virtualRows, focusSessionButton, openSessionBySummary])
+
+  const handleBatchRowToggle = useCallback((session: SessionSummary, shiftKey: boolean) => {
+    const key = sessionItemKey(session)
+    const result = toggleBatchSelection(
+      effectiveBatchSelectedKeys,
+      orderedVisibleKeys,
+      key,
+      batchAnchorKey,
+      shiftKey,
+    )
+    setBatchSelectedKeys(result.selectedKeys)
+    setBatchAnchorKey(result.anchorKey)
+  }, [effectiveBatchSelectedKeys, orderedVisibleKeys, batchAnchorKey])
+
+  const handleBatchSelectAll = useCallback(() => {
+    setBatchSelectedKeys(selectAllBatchKeys(orderedVisibleKeys))
+  }, [orderedVisibleKeys])
+
+  const handleBatchClear = useCallback(() => {
+    setBatchSelectedKeys(new Set())
+    setBatchAnchorKey(null)
+  }, [])
+
+  const handleBatchExport = useCallback(() => {
+    if (batchSelectedSessions.length === 0) return
+    setExportSessionsOverride(batchSelectedSessions)
+    setShowExportImport(true)
+  }, [batchSelectedSessions])
+
+  const handleBatchBookmark = useCallback(async () => {
+    if (batchSelectedSessions.length === 0 || batchBusy) return
+    const toBookmark = batchSelectedSessions.filter(s => !s.bookmarked)
+    if (toBookmark.length === 0) {
+      showToast(t('sidebar.batchBookmarkAlready'))
+      return
+    }
+    setBatchBusy(true)
+    let succeeded = 0
+    let failed = 0
+    try {
+      for (const session of toBookmark) {
+        try {
+          await addBookmark(session)
+          const change: BookmarkChange = {
+            agentType: session.agent_type,
+            sessionId: session.id,
+            bookmarked: true,
+            bookmarkNote: session.bookmark_note ?? '',
+          }
+          setSessions(prev => applyBookmarkChange(prev, change))
+          onBookmarkChange?.(change)
+          succeeded += 1
+        } catch {
+          failed += 1
+        }
+      }
+      if (succeeded > 0 && failed === 0) {
+        showToast(t('sidebar.batchBookmarked', { count: succeeded }))
+      } else if (succeeded > 0) {
+        showToast(t('sidebar.batchBookmarkPartial', { succeeded, failed }))
+      } else {
+        showToast(t('sidebar.batchBookmarkFailed'))
+      }
+    } finally {
+      setBatchBusy(false)
+    }
+  }, [batchSelectedSessions, batchBusy, onBookmarkChange, showToast, t])
+
+  const handleBatchDelete = useCallback(async () => {
+    if (deletableBatchSelected.length === 0 || batchBusy) return
+    const skipped = batchSelectedSessions.length - deletableBatchSelected.length
+    const message = skipped > 0
+      ? t('sidebar.batchDeleteConfirmPartial', { count: deletableBatchSelected.length, skipped })
+      : t('sidebar.batchDeleteConfirm', { count: deletableBatchSelected.length })
+    const ok = await confirm({ message, danger: true })
+    if (!ok) return
+
+    setBatchBusy(true)
+    const deleted: SessionSummary[] = []
+    let failed = 0
+    try {
+      for (const session of deletableBatchSelected) {
+        try {
+          await deleteSession(session.id)
+          deleted.push(session)
+        } catch {
+          failed += 1
+        }
+      }
+      if (deleted.length > 0) {
+        const deletedKeySet = new Set(deleted.map(sessionItemKey))
+        setSessions(prev => prev.filter(s => !deletedKeySet.has(sessionItemKey(s))))
+        setBatchSelectedKeys(prev => {
+          const next = new Set(prev)
+          for (const key of deletedKeySet) next.delete(key)
+          return next
+        })
+        for (const session of deleted) {
+          onSessionDeleted?.(session)
+        }
+      }
+      if (deleted.length > 0 && failed === 0) {
+        showToast(t('sidebar.batchDeleted', { count: deleted.length }))
+      } else if (deleted.length > 0) {
+        showToast(t('sidebar.batchDeletePartial', { deleted: deleted.length, failed }))
+      } else {
+        showToast(t('sidebar.batchDeleteFailed'))
+      }
+    } finally {
+      setBatchBusy(false)
+    }
+  }, [deletableBatchSelected, batchSelectedSessions.length, batchBusy, confirm, onSessionDeleted, showToast, t])
 
   const handleSessionDeleted = useCallback((session: SessionSummary) => {
     setDeleteTarget(null)
@@ -802,8 +1024,10 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   // Render helper (not an inline component) so Sidebar re-renders — e.g.
   // dismissing the context menu on capture-phase mousedown — reconcile row
   // DOM nodes in place and preserve the pending click/contextmenu event.
-  const renderSessionRow = (session: SessionSummary) => {
+  const renderSessionRow = (session: SessionSummary, rowIndex: number) => {
     const selected = session.id === selectedId && (!selectedAgentType || session.agent_type === selectedAgentType)
+    const itemKey = sessionItemKey(session)
+    const batchChecked = batchMode && effectiveBatchSelectedKeys.has(itemKey)
     const repo = session.repository || ''
     const branch = session.branch || ''
 
@@ -826,13 +1050,13 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     const relativeTime = formatRelativeTime(session.updated_at, now, locale)
 
     const openSession = (e: React.MouseEvent) => {
+      if (batchMode) {
+        e.preventDefault()
+        handleBatchRowToggle(session, e.shiftKey)
+        return
+      }
       if (!openOnModifiedClick(e, session.agent_type, session.id)) {
-        const trimmedQuery = query.trim()
-        if (trimmedQuery) {
-          onSelect(session.id, session.agent_type, false, trimmedQuery)
-        } else {
-          onSelect(session.id, session.agent_type)
-        }
+        openSessionBySummary(session)
       }
     }
 
@@ -840,15 +1064,37 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
 
     return (
       <div
+        onKeyDown={e => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            handleSessionRowKeyDown(e, rowIndex, session, false)
+          }
+        }}
         className={`group relative rounded-md transition-colors duration-fast ${
-          selected
-            ? 'bg-[var(--bg-surface-selected)]'
-            : 'hover:bg-[var(--bg-surface-hover)] focus-within:bg-[var(--bg-surface-hover)]'
+          batchChecked
+            ? 'bg-[var(--accent-blue)]/10 ring-1 ring-inset ring-[var(--accent-blue)]/30'
+            : selected
+              ? 'bg-[var(--bg-surface-selected)]'
+              : 'hover:bg-[var(--bg-surface-hover)] focus-within:bg-[var(--bg-surface-hover)]'
         }`}
         style={{ paddingTop: '0.375rem', paddingBottom: '0.375rem' }}
       >
         {selected && <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-[var(--accent-blue)]" />}
         <div className="flex items-start gap-1.5 pl-2.5 pr-2">
+          {batchMode && (
+            <input
+              type="checkbox"
+              tabIndex={-1}
+              checked={batchChecked}
+              aria-label={t('sidebar.batchSelectRow', { name: getSessionDisplayName(session) })}
+              data-testid="sidebar-batch-checkbox"
+              onChange={() => {}}
+              onClick={e => {
+                e.stopPropagation()
+                handleBatchRowToggle(session, e.shiftKey)
+              }}
+              className="mt-1 h-3.5 w-3.5 flex-shrink-0 cursor-pointer accent-[var(--accent-blue)]"
+            />
+          )}
           <AgentIcon agentType={session.agent_type} size={20} className="mt-0.5 flex-shrink-0" />
           <div className="min-w-0 flex-1">
             {/* Title row: full remaining width for long names. */}
@@ -857,7 +1103,8 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
               data-session-id={session.id}
               data-agent-type={session.agent_type}
               onClick={openSession}
-              onAuxClick={(e) => { openOnModifiedClick(e, session.agent_type, session.id) }}
+              onKeyDown={e => handleSessionRowKeyDown(e, rowIndex, session, true)}
+              onAuxClick={(e) => { if (!batchMode) openOnModifiedClick(e, session.agent_type, session.id) }}
               onContextMenu={(e) => openContextMenu(e, session)}
               className="w-full text-left cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] rounded-sm"
             >
@@ -872,7 +1119,8 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
                 <button
                   type="button"
                   onClick={openSession}
-                  onAuxClick={(e) => { openOnModifiedClick(e, session.agent_type, session.id) }}
+                  onKeyDown={e => handleSessionRowKeyDown(e, rowIndex, session, true)}
+                  onAuxClick={(e) => { if (!batchMode) openOnModifiedClick(e, session.agent_type, session.id) }}
                   onContextMenu={(e) => openContextMenu(e, session)}
                   className="min-w-0 flex-1 text-left text-helper text-[var(--text-secondary)] flex items-center gap-1.5 cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] rounded-sm"
                 >
@@ -1130,6 +1378,122 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
         </div>
       )}
 
+      {/* Compact Sort + Batch Select bar */}
+      <div className="px-3 pb-2 flex flex-shrink-0 items-center gap-1.5">
+        <select
+          data-testid="sidebar-sort"
+          aria-label={t('sidebar.sortLabel')}
+          value={sortMode}
+          onChange={e => handleSortChange(parseSidebarSortMode(e.target.value))}
+          className="h-7 min-w-0 flex-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] px-2 text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus:border-[var(--accent-blue)] focus:outline-hidden focus:ring-2 focus:ring-[var(--accent-blue)]/20 transition-colors duration-fast"
+        >
+          <option value="recent">{t('sidebar.sort.recent')}</option>
+          <option value="created">{t('sidebar.sort.created')}</option>
+          <option value="turns">{t('sidebar.sort.turns')}</option>
+          <option value="name">{t('sidebar.sort.name')}</option>
+        </select>
+        <button
+          type="button"
+          data-testid="sidebar-batch-toggle"
+          aria-pressed={batchMode}
+          title={t('sidebar.batchToggleTitle')}
+          onClick={toggleBatchMode}
+          className={`inline-flex h-7 flex-shrink-0 items-center gap-1 rounded-md border px-2 text-helper transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+            batchMode
+              ? 'border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 text-[var(--accent-blue)] font-medium'
+              : 'border-[var(--border-default)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <svg className="h-3.5 w-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="6" height="6" rx="1" />
+            <path d="m4.5 8 1 1 2-2" />
+            <line x1="13" y1="8" x2="21" y2="8" />
+            <rect x="3" y="13" width="6" height="6" rx="1" />
+            <line x1="13" y1="16" x2="21" y2="16" />
+          </svg>
+          <span>{batchMode ? t('sidebar.batchDone') : t('sidebar.batchSelect')}</span>
+        </button>
+      </div>
+
+      {/* Sticky Batch Action Bar */}
+      {batchMode && (
+        <div
+          data-testid="sidebar-batch-bar"
+          className="mx-3 mb-2 flex flex-shrink-0 flex-col gap-1.5 rounded-md border border-[var(--accent-blue)]/30 bg-[var(--accent-blue)]/5 px-2.5 py-1.5"
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="truncate text-meta font-medium text-[var(--text-primary)] tabular-nums" data-testid="sidebar-batch-count">
+              {t('sidebar.batchSelected', { count: batchSelectedSessions.length })}
+            </span>
+            <div className="flex items-center gap-1 flex-shrink-0">
+              <button
+                type="button"
+                data-testid="sidebar-batch-select-all"
+                onClick={handleBatchSelectAll}
+                disabled={orderedVisibleKeys.length === 0 || batchSelectedSessions.length === orderedVisibleKeys.length || batchBusy}
+                title={t('sidebar.batchSelectAllTitle', { count: orderedVisibleKeys.length })}
+                className="h-6 rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              >
+                {t('sidebar.batchSelectAll')}
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-batch-clear"
+                onClick={handleBatchClear}
+                disabled={batchSelectedSessions.length === 0 || batchBusy}
+                className="h-6 rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              >
+                {t('sidebar.batchClear')}
+              </button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              data-testid="sidebar-batch-export"
+              onClick={handleBatchExport}
+              disabled={batchSelectedSessions.length === 0 || batchBusy}
+              className="h-6 flex-1 min-w-[54px] rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40 transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+            >
+              {t('sidebar.batchExport')}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-batch-bookmark"
+              onClick={() => { void handleBatchBookmark() }}
+              disabled={batchSelectedSessions.length === 0 || batchBusy}
+              className="h-6 flex-1 min-w-[60px] rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40 transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+            >
+              {t('sidebar.batchBookmark')}
+            </button>
+            <InstantTooltip
+              text={
+                batchSelectedSessions.length > 0 && deletableBatchSelected.length === 0
+                  ? t('sidebar.batchDeleteNoneDeletable')
+                  : undefined
+              }
+              placement="top"
+              className="flex-1 min-w-[54px]"
+            >
+              <button
+                type="button"
+                data-testid="sidebar-batch-delete"
+                onClick={() => { void handleBatchDelete() }}
+                disabled={deletableBatchSelected.length === 0 || batchBusy}
+                title={
+                  batchSelectedSessions.length > 0 && deletableBatchSelected.length === 0
+                    ? t('sidebar.batchDeleteNoneDeletable')
+                    : undefined
+                }
+                className="h-6 w-full rounded-sm border border-[var(--error)]/40 bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--error)] hover:bg-[var(--error)]/10 disabled:opacity-40 transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--error)]"
+              >
+                {t('sidebar.batchDelete')}
+              </button>
+            </InstantTooltip>
+          </div>
+        </div>
+      )}
+
       {/* Restore previous filters banner after non-destructive Global Search landing */}
       {restorableFilters && (
         <div className="px-3 pb-2 flex-shrink-0">
@@ -1191,13 +1555,31 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
           <Virtuoso
             ref={listRef}
             className="h-full"
-            data={filtered}
-            computeItemKey={(_, s) => s.id}
+            data={virtualRows}
+            computeItemKey={(_, item) => sidebarVirtualRowKey(item)}
             components={VIRTUOSO_COMPONENTS}
-            itemContent={(_, s) => (
-              <div className="py-0.5">
-                {renderSessionRow(s)}
-              </div>
+            itemContent={(index, item) => (
+              item.kind === 'group' ? (
+                <div
+                  data-testid="sidebar-group-header"
+                  data-group-id={item.id}
+                  className="flex items-center justify-between px-2.5 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)] select-none"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    {item.id === 'live' && (
+                      <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-[var(--success)] animate-pulse" aria-hidden="true" />
+                    )}
+                    <span className="truncate">{t(item.labelKey)}</span>
+                  </span>
+                  <span className="ml-2 flex-shrink-0 tabular-nums text-[var(--text-muted)]">
+                    {formatNumber(locale, item.count)}
+                  </span>
+                </div>
+              ) : (
+                <div className="py-0.5">
+                  {renderSessionRow(item.session, index)}
+                </div>
+              )
             )}
           />
         )}
@@ -1250,6 +1632,20 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
               onClick={() => { openSessionInNewTab(contextMenu.session.agent_type, contextMenu.session.id); setContextMenu(null) }}
             >
               {t('session.openInNewTab')}
+            </button>
+            <button
+              className="w-full text-left px-3 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors duration-fast"
+              data-testid="session-context-open-split"
+              onClick={() => {
+                window.dispatchEvent(
+                  new CustomEvent('si-open-split-session', {
+                    detail: { id: contextMenu.session.id, agentType: contextMenu.session.agent_type },
+                  }),
+                )
+                setContextMenu(null)
+              }}
+            >
+              {t('sidebar.openInSplitView')}
             </button>
             <InstantTooltip
               text={
@@ -1381,15 +1777,19 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
         />
       )}
 
-      {/* Export/import bundle dialog — offers the currently filtered list.
+      {/* Export/import bundle dialog — offers the currently filtered list, or batch-selected sessions.
           Prefer the focused row when it is in the filter; never pre-select all. */}
       {showExportImport && (
         <ExportImportModal
-          sessions={filtered}
-          preferred={exportPreferred}
-          onClose={() => setShowExportImport(false)}
+          sessions={exportSessionsOverride ?? orderedVisibleSessions}
+          preferred={exportSessionsOverride ? (exportSessionsOverride[0] ?? null) : exportPreferred}
+          onClose={() => {
+            setShowExportImport(false)
+            setExportSessionsOverride(null)
+          }}
         />
       )}
+      {confirmDialog}
       {showChangeRequestLookup && (
         <ChangeRequestLookupDialog
           onClose={() => setShowChangeRequestLookup(false)}
