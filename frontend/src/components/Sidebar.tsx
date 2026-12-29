@@ -23,6 +23,18 @@ import { formatDate, formatNumber, useI18n } from '../i18n'
 import { openOnModifiedClick, openSessionInNewTab } from '../sessionLink'
 import { copySessionIdToClipboard, sessionCopyId } from '../copySessionId'
 import { preloadedResumePlanForCopy, presentSidebarResume } from '../resumePresentation'
+import {
+  clampSidebarWidth,
+  getSessionDisplayName,
+  parseStoredSidebarWidth,
+  relaxFiltersForFocusTarget,
+  restoreFiltersFromSnapshot,
+  sessionMatchesSidebarFilters,
+  sessionModelKey,
+  sessionModelProviderKey,
+  type RestorableSidebarFilters,
+  type SidebarFilterState,
+} from '../sidebarFilterState'
 
 const SIDEBAR_WIDTH_KEY = 'sidebar-width'
 const VIRTUOSO_COMPONENTS = { Footer: () => <div className="h-4" /> }
@@ -41,28 +53,6 @@ function writeStorage(key: string, value: string): void {
   } catch {
     // Storage is optional; keep the in-memory UI state working.
   }
-}
-
-function getSessionName(s: SessionSummary): string {
-  if (s.name) return s.name
-  if (s.repository) return s.repository
-  return s.id.slice(0, 8)
-}
-
-function sessionModelKey(s: Pick<SessionSummary, 'model_name' | 'model_provider'>): string {
-  const meta = modelMeta(s.model_name, s.model_provider)
-  return `model\x00${meta.label}`
-}
-
-function sessionModelProviderKey(s: Pick<SessionSummary, 'model_name' | 'model_provider'>): string {
-  const meta = modelMeta(s.model_name, s.model_provider)
-  return `provider\x00${meta.label}\x00${meta.providerKey}`
-}
-
-function sessionMatchesModelFilter(s: Pick<SessionSummary, 'model_name' | 'model_provider'>, filter: string): boolean {
-  if (filter.startsWith('provider\x00')) return sessionModelProviderKey(s) === filter
-  if (filter.startsWith('model\x00')) return sessionModelKey(s) === filter
-  return sessionModelProviderKey(s) === filter || sessionModelKey(s) === filter
 }
 
 interface ContextMenuState {
@@ -140,10 +130,7 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(timer)
   }, [])
-  const [width, setWidth] = useState(() => {
-    const stored = Number(readStorage(SIDEBAR_WIDTH_KEY))
-    return Number.isFinite(stored) && stored >= 160 && stored <= 400 ? stored : 260
-  })
+  const [width, setWidth] = useState(() => parseStoredSidebarWidth(readStorage(SIDEBAR_WIDTH_KEY)))
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout>>()
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
@@ -163,6 +150,27 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   const [projectFilter, setProjectFilter] = useState<string>('')
   const [modelFilter, setModelFilter] = useState<string>('')
   const [bookmarksOnly, setBookmarksOnly] = useState(false)
+  const [restorableFilters, setRestorableFilters] = useState<RestorableSidebarFilters | null>(null)
+
+  const appliedFocusTargetRef = useRef<{ id: string; agentType: string } | null>(null)
+  const filterStateRef = useRef<SidebarFilterState>({
+    agentFilter,
+    projectFilter,
+    modelFilter,
+    bookmarksOnly,
+    query,
+  })
+  filterStateRef.current = {
+    agentFilter,
+    projectFilter,
+    modelFilter,
+    bookmarksOnly,
+    query,
+  }
+  const restorableFiltersRef = useRef<RestorableSidebarFilters | null>(restorableFilters)
+  restorableFiltersRef.current = restorableFilters
+  const contentHitsRef = useRef<Set<string> | null>(contentHits)
+  contentHitsRef.current = contentHits
 
   const searchRef = useRef<HTMLInputElement>(null)
   const asideRef = useRef<HTMLElement>(null)
@@ -396,7 +404,7 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
 
     const move = (event: PointerEvent) => {
-      const next = Math.min(400, Math.max(160, startWidth + event.clientX - startX))
+      const next = clampSidebarWidth(startWidth + event.clientX - startX)
       setWidth(next)
       writeStorage(SIDEBAR_WIDTH_KEY, String(Math.round(next)))
     }
@@ -505,23 +513,63 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     }
   }, [onBookmarkChange, showToast, t])
 
-  const filtered = useMemo(() => sessions.filter(s => {
-    if (bookmarksOnly && !s.bookmarked) return false
-    if (agentFilter && s.agent_type !== agentFilter) return false
-    if (projectFilter && s.project !== projectFilter) return false
-    if (modelFilter && !sessionMatchesModelFilter(s, modelFilter)) return false
-    if (query.trim()) {
-      const q = query.toLowerCase()
-      const name = getSessionName(s).toLowerCase()
-      const repo = (s.repository || '').toLowerCase()
-      const branch = (s.branch || '').toLowerCase()
-      const agent = (s.agent_type || '').toLowerCase()
-      const sid = (s.id || '').toLowerCase()
-      const contentHit = contentHits?.has(`${s.agent_type}\x00${s.id}`) ?? false
-      if (!name.includes(q) && !repo.includes(q) && !branch.includes(q) && !agent.includes(q) && !sid.includes(q) && !contentHit) return false
+  const handleManualQueryChange = useCallback((next: string) => {
+    setQuery(next)
+    setRestorableFilters(null)
+  }, [])
+
+  const handleManualBookmarksOnlyToggle = useCallback(() => {
+    setBookmarksOnly(value => !value)
+    setRestorableFilters(null)
+  }, [])
+
+  const handleManualAgentFilter = useCallback((next: string) => {
+    setAgentFilter(next)
+    setRestorableFilters(null)
+  }, [])
+
+  const handleManualProjectFilter = useCallback((next: string) => {
+    setProjectFilter(next)
+    setRestorableFilters(null)
+  }, [])
+
+  const handleManualModelFilter = useCallback((next: string) => {
+    setModelFilter(next)
+    setRestorableFilters(null)
+  }, [])
+
+  const handleClearAllFilters = useCallback(() => {
+    setQuery('')
+    setAgentFilter('')
+    setProjectFilter('')
+    setModelFilter('')
+    setBookmarksOnly(false)
+    setRestorableFilters(null)
+  }, [])
+
+  const restorePreviousFilters = useCallback(() => {
+    if (!restorableFilters) return
+    const restored = restoreFiltersFromSnapshot(restorableFilters)
+    setAgentFilter(restored.agentFilter)
+    setProjectFilter(restored.projectFilter)
+    setModelFilter(restored.modelFilter)
+    setBookmarksOnly(restored.bookmarksOnly)
+    setQuery(restored.query)
+    setRestorableFilters(null)
+  }, [restorableFilters])
+
+  const filtered = useMemo(() => {
+    const activeFilters: SidebarFilterState = {
+      agentFilter,
+      projectFilter,
+      modelFilter,
+      bookmarksOnly,
+      query,
     }
-    return true
-  }).sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()), [sessions, query, agentFilter, projectFilter, modelFilter, bookmarksOnly, contentHits])
+    return sessions
+      .filter(s => sessionMatchesSidebarFilters(s, activeFilters, contentHits))
+      .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
+  }, [sessions, query, agentFilter, projectFilter, modelFilter, bookmarksOnly, contentHits])
 
   const bookmarkCount = useMemo(
     () => sessions.reduce((count, session) => count + Number(session.bookmarked), 0),
@@ -540,15 +588,37 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   }, [filtered, selectedId, selectedAgentType])
 
   // A global-search result can be hidden by the sidebar's current filters and
-  // by virtual scrolling. Reveal it, then move keyboard focus to its row.
+  // by virtual scrolling. Relax ONLY the filter(s) that hide it, snapshot the
+  // user's previous filter workspace for one-click restore, then scroll/focus.
   useEffect(() => {
-    if (!focusTarget) return
-    setAgentFilter(focusTarget.agentType)
-    setProjectFilter('')
-    setModelFilter('')
-    setBookmarksOnly(false)
-    setQuery('')
-  }, [focusTarget])
+    if (!focusTarget) {
+      appliedFocusTargetRef.current = null
+      return
+    }
+    if (appliedFocusTargetRef.current === focusTarget) return
+
+    const targetSession = sessions.find(
+      s => s.id === focusTarget.id && s.agent_type === focusTarget.agentType,
+    )
+    if (!targetSession && loading) return
+
+    appliedFocusTargetRef.current = focusTarget
+    const result = relaxFiltersForFocusTarget(
+      filterStateRef.current,
+      focusTarget,
+      targetSession,
+      contentHitsRef.current,
+      restorableFiltersRef.current,
+    )
+    if (result.relaxedFields.length > 0) {
+      setAgentFilter(result.nextFilters.agentFilter)
+      setProjectFilter(result.nextFilters.projectFilter)
+      setModelFilter(result.nextFilters.modelFilter)
+      setBookmarksOnly(result.nextFilters.bookmarksOnly)
+      setQuery(result.nextFilters.query)
+      setRestorableFilters(result.restorable)
+    }
+  }, [focusTarget, sessions, loading])
 
   useEffect(() => {
     if (!focusTarget) return
@@ -756,13 +826,24 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     const relativeTime = formatRelativeTime(session.updated_at, now, locale)
 
     const openSession = (e: React.MouseEvent) => {
-      if (!openOnModifiedClick(e, session.agent_type, session.id)) onSelect(session.id, session.agent_type)
+      if (!openOnModifiedClick(e, session.agent_type, session.id)) {
+        const trimmedQuery = query.trim()
+        if (trimmedQuery) {
+          onSelect(session.id, session.agent_type, false, trimmedQuery)
+        } else {
+          onSelect(session.id, session.agent_type)
+        }
+      }
     }
+
+    const overlayBg = selected ? 'var(--bg-surface-selected)' : 'var(--bg-surface-hover)'
 
     return (
       <div
         className={`group relative rounded-md transition-colors duration-fast ${
-          selected ? 'bg-[var(--bg-surface-selected)]' : 'hover:bg-[var(--bg-surface-hover)]'
+          selected
+            ? 'bg-[var(--bg-surface-selected)]'
+            : 'hover:bg-[var(--bg-surface-hover)] focus-within:bg-[var(--bg-surface-hover)]'
         }`}
         style={{ paddingTop: '0.375rem', paddingBottom: '0.375rem' }}
       >
@@ -778,102 +859,127 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
               onClick={openSession}
               onAuxClick={(e) => { openOnModifiedClick(e, session.agent_type, session.id) }}
               onContextMenu={(e) => openContextMenu(e, session)}
-              title={t('sidebar.openMenu')}
               className="w-full text-left cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] rounded-sm"
             >
               <div className="text-body text-[var(--text-primary)] truncate flex items-center gap-1.5">
                 {live && <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] flex-shrink-0 animate-pulse" title={t('sidebar.live')} aria-label={t('sidebar.live')} />}
-                <span className="truncate" title={getSessionName(session)}>{getSessionName(session)}</span>
+                <span className="truncate" title={getSessionDisplayName(session)}>{getSessionDisplayName(session)}</span>
               </div>
             </button>
-            {/* Metadata + actions on one flex line → shared vertical center (no absolute offset). */}
-            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={openSession}
-                onAuxClick={(e) => { openOnModifiedClick(e, session.agent_type, session.id) }}
-                onContextMenu={(e) => openContextMenu(e, session)}
-                title={t('sidebar.openMenu')}
-                className="min-w-0 flex-1 text-left text-helper text-[var(--text-secondary)] flex items-center gap-1.5 cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] rounded-sm"
-              >
-                <span className="truncate min-w-0">{metadata}</span>
-                {/* min-w-0 + truncate: at ~160px sidebar, time yields space instead of colliding with actions */}
-                <time className="ml-auto min-w-0 shrink truncate tabular-nums" dateTime={session.updated_at} title={formatDate(locale, session.updated_at, { dateStyle: 'medium', timeStyle: 'short' })}>
-                  {relativeTime}
-                </time>
-              </button>
-              {/*
-                Hover-revealed controls stay in layout so the row does not jump, but pointer-events
-                stay off until group-hover/focus (or always-on mobile) so invisible buttons do not
-                steal clicks meant for row selection. Bookmarked star/note remain interactive.
-              */}
-              <div className="flex flex-shrink-0 items-center gap-0.5" data-testid="session-row-actions">
-                {session.bookmarked && session.bookmark_note?.trim() && (
+            {/* Metadata line gets full width at rest; hover-only actions overlay cleanly on the right without shifting layout. */}
+            <div className="mt-0.5 flex min-w-0 items-center gap-0.5">
+              <div className="relative flex min-w-0 flex-1 items-center">
+                <button
+                  type="button"
+                  onClick={openSession}
+                  onAuxClick={(e) => { openOnModifiedClick(e, session.agent_type, session.id) }}
+                  onContextMenu={(e) => openContextMenu(e, session)}
+                  className="min-w-0 flex-1 text-left text-helper text-[var(--text-secondary)] flex items-center gap-1.5 cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] rounded-sm"
+                >
+                  <span className="truncate min-w-0" title={metadata}>{metadata}</span>
+                  {/* min-w-0 + truncate: at ~160px sidebar, time yields space instead of colliding with actions */}
+                  <time className="ml-auto min-w-0 shrink truncate tabular-nums" dateTime={session.updated_at} title={formatDate(locale, session.updated_at, { dateStyle: 'medium', timeStyle: 'short' })}>
+                    {relativeTime}
+                  </time>
+                </button>
+                {/*
+                  Hover-only controls sit in an absolute right overlay so resting metadata never
+                  truncates prematurely and hovering/focusing never causes a layout shift.
+                */}
+                <div
+                  className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center opacity-0 pointer-events-none transition-opacity duration-fast group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto max-md:static max-md:translate-y-0 max-md:opacity-100 max-md:pointer-events-auto"
+                  data-testid="session-row-actions"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none h-5 w-4 flex-shrink-0 max-md:hidden"
+                    style={{ background: `linear-gradient(to right, transparent, ${overlayBg})` }}
+                  />
+                  <div
+                    className={`flex items-center gap-0.5 rounded-sm ${
+                      selected ? 'bg-[var(--bg-surface-selected)]' : 'bg-[var(--bg-surface-hover)]'
+                    } max-md:bg-transparent`}
+                  >
+                    {!session.bookmarked && (
+                      <InstantTooltip text={t('replay.bookmark')} placement="top">
+                        <button
+                          type="button"
+                          onClick={event => { void bookmarkFromRow(event, session) }}
+                          className="flex h-5 w-5 items-center justify-center rounded-sm text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--warning)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                          aria-label={t('replay.bookmark')}
+                        >
+                          <StarIcon size={14} filled={false} strokeWidth={1.75} />
+                        </button>
+                      </InstantTooltip>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); openSessionInNewTab(session.agent_type, session.id) }}
+                      tabIndex={-1}
+                      className="w-5 h-5 flex items-center justify-center rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-inset)]"
+                      aria-hidden="true"
+                      title={t('session.openInNewTab')}
+                      data-testid="session-open-new-tab"
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                        <polyline points="15 3 21 3 21 9" />
+                        <line x1="10" y1="14" x2="21" y2="3" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); copyId(session) }}
+                      tabIndex={-1}
+                      className="w-5 h-5 flex items-center justify-center rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-inset)]"
+                      aria-hidden="true"
+                      title={t('sidebar.copySessionId')}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {session.bookmarked && (
+                <div className="flex flex-shrink-0 items-center gap-0.5" data-testid="session-row-bookmark-inline">
+                  {session.bookmark_note?.trim() && (
+                    <InstantTooltip
+                      text={t('bookmark.noteWithValue', { note: session.bookmark_note.trim() })}
+                      placement="top"
+                      className="flex h-5 w-5 items-center justify-center text-[var(--text-secondary)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={event => { event.stopPropagation(); setNoteEditorSession(session) }}
+                        className="flex h-5 w-5 items-center justify-center rounded-sm hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                        aria-label={t('replay.editBookmarkNote')}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M5 3.75h10.5L20 8.25v12H5z" />
+                          <path d="M15.5 3.75v4.5H20" />
+                          <path d="M8.5 13h7M8.5 16.5h5" />
+                        </svg>
+                      </button>
+                    </InstantTooltip>
+                  )}
                   <InstantTooltip
-                    text={t('bookmark.noteWithValue', { note: session.bookmark_note.trim() })}
+                    text={t('replay.removeBookmark')}
                     placement="top"
-                    className="flex h-5 w-5 items-center justify-center text-[var(--text-secondary)]"
                   >
                     <button
                       type="button"
-                      onClick={event => { event.stopPropagation(); setNoteEditorSession(session) }}
-                      className="flex h-5 w-5 items-center justify-center rounded-sm hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-                      aria-label={t('replay.editBookmarkNote')}
+                      onClick={event => { void bookmarkFromRow(event, session) }}
+                      className="flex h-5 w-5 items-center justify-center rounded-sm text-[var(--accent-blue)] hover:bg-[var(--bg-inset)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                      aria-label={t('replay.removeBookmark')}
                     >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M5 3.75h10.5L20 8.25v12H5z" />
-                        <path d="M15.5 3.75v4.5H20" />
-                        <path d="M8.5 13h7M8.5 16.5h5" />
-                      </svg>
+                      <StarIcon size={14} filled={true} strokeWidth={1.75} />
                     </button>
                   </InstantTooltip>
-                )}
-                <InstantTooltip
-                  text={session.bookmarked ? t('replay.removeBookmark') : t('replay.bookmark')}
-                  placement="top"
-                >
-                  <button
-                    type="button"
-                    onClick={event => { void bookmarkFromRow(event, session) }}
-                    className={`flex h-5 w-5 items-center justify-center rounded-sm transition-opacity duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
-                      session.bookmarked
-                        ? 'text-[var(--accent-blue)] opacity-100 hover:bg-[var(--bg-inset)]'
-                        : 'text-[var(--text-muted)] opacity-0 pointer-events-none hover:bg-[var(--bg-inset)] hover:text-[var(--warning)] group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto max-md:opacity-100 max-md:pointer-events-auto'
-                    }`}
-                    aria-label={session.bookmarked ? t('replay.removeBookmark') : t('replay.bookmark')}
-                  >
-                    <StarIcon size={14} filled={session.bookmarked} strokeWidth={1.75} />
-                  </button>
-                </InstantTooltip>
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); openSessionInNewTab(session.agent_type, session.id) }}
-                  tabIndex={-1}
-                  className="w-5 h-5 flex items-center justify-center rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-inset)] opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto max-md:opacity-100 max-md:pointer-events-auto transition-opacity duration-fast"
-                  aria-hidden="true"
-                  title={t('session.openInNewTab')}
-                  data-testid="session-open-new-tab"
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                    <polyline points="15 3 21 3 21 9" />
-                    <line x1="10" y1="14" x2="21" y2="3" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); copyId(session) }}
-                  tabIndex={-1}
-                  className="w-5 h-5 flex items-center justify-center rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-inset)] opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto max-md:opacity-100 max-md:pointer-events-auto transition-opacity duration-fast"
-                  aria-hidden="true"
-                  title={t('sidebar.copySessionId')}
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
-                </button>
-              </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -962,12 +1068,12 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
             type="text"
             placeholder={t('sidebar.filter')}
             value={query}
-            onChange={e => setQuery(e.target.value)}
+            onChange={e => handleManualQueryChange(e.target.value)}
             className="w-full h-[34px] rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] pl-8 pr-7 text-body text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-blue)] focus:outline-hidden focus:ring-2 focus:ring-[var(--accent-blue)]/20 focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)]"
           />
           {query && (
             <button
-              onClick={() => setQuery('')}
+              onClick={() => handleManualQueryChange('')}
               className="absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors duration-fast"
               aria-label={t('sidebar.clearFilter')}
             >
@@ -984,7 +1090,7 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
             role="switch"
             aria-checked={bookmarksOnly}
             aria-label={bookmarksOnly ? t('sidebar.showAllSessions') : t('sidebar.bookmarksOnly', { count: bookmarkCount })}
-            onClick={() => setBookmarksOnly(value => !value)}
+            onClick={handleManualBookmarksOnlyToggle}
             className={`inline-flex h-[34px] w-[34px] flex-shrink-0 items-center justify-center rounded-md border transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
               bookmarksOnly
                 ? 'border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
@@ -1000,21 +1106,64 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
       <AgentFilter
         agents={effectiveAgents}
         selected={agentFilter}
-        onSelect={setAgentFilter}
+        onSelect={handleManualAgentFilter}
       />
 
-      {/* Project Filter */}
-      <ProjectFilter
-        projects={projectEntries}
-        selected={projectFilter}
-        onSelect={setProjectFilter}
-      />
+      {/* Compact single-row Project + Model filter bar */}
+      {(projectEntries.length > 0 || modelEntries.length > 0) && (
+        <div
+          className="px-3 pb-2 flex flex-shrink-0 items-center gap-1.5"
+          data-testid="sidebar-compact-filters"
+        >
+          <ProjectFilter
+            projects={projectEntries}
+            selected={projectFilter}
+            onSelect={handleManualProjectFilter}
+            compact
+          />
+          <ModelFilter
+            models={modelEntries}
+            selected={modelFilter}
+            onSelect={handleManualModelFilter}
+            compact
+          />
+        </div>
+      )}
 
-      <ModelFilter
-        models={modelEntries}
-        selected={modelFilter}
-        onSelect={setModelFilter}
-      />
+      {/* Restore previous filters banner after non-destructive Global Search landing */}
+      {restorableFilters && (
+        <div className="px-3 pb-2 flex-shrink-0">
+          <div
+            role="status"
+            data-testid="sidebar-restore-filters"
+            className="flex items-center gap-1 rounded-md border border-[var(--accent-blue)]/30 bg-[var(--accent-blue)]/10 px-2 py-1 text-helper"
+          >
+            <button
+              type="button"
+              onClick={restorePreviousFilters}
+              data-testid="sidebar-restore-filters-action"
+              title={t('sidebar.filtersRelaxedHelp', { count: restorableFilters.relaxedFields.length })}
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left font-medium text-[var(--accent-blue)] hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+            >
+              <svg className="h-3.5 w-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 7v6h6" />
+                <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+              </svg>
+              <span className="truncate">{t('sidebar.restoreFilters')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRestorableFilters(null)}
+              aria-label={t('sidebar.dismissRestoreFilters')}
+              title={t('sidebar.dismissRestoreFilters')}
+              data-testid="sidebar-restore-filters-dismiss"
+              className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-sm text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+            >
+              &times;
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Session List */}
       <div className="px-2 flex-1 min-h-0">
@@ -1031,13 +1180,7 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
             <div className="mt-1 text-helper text-[var(--text-muted)]">{t('sidebar.tryAnother')}</div>
             {hasActiveFilters && (
               <button
-                onClick={() => {
-                  setQuery('')
-                  setAgentFilter('')
-                  setProjectFilter('')
-                  setModelFilter('')
-                  setBookmarksOnly(false)
-                }}
+                onClick={handleClearAllFilters}
                 className="mt-3 h-7 px-3 rounded-md border border-[var(--border-default)] text-meta text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
               >
                 {t('sidebar.clearFilters')}
@@ -1269,7 +1412,7 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
           >
             <h3 className="text-nav font-semibold text-[var(--text-primary)]">{t('sidebar.resumeTitle')}</h3>
             <div className="mt-2 text-body text-[var(--text-secondary)] break-all">
-              <span className="text-[var(--text-primary)]">{getSessionName(resumeConfirm.session)}</span>
+              <span className="text-[var(--text-primary)]">{getSessionDisplayName(resumeConfirm.session)}</span>
               <span className="ml-1.5 text-meta text-[var(--text-muted)]">{getAgentLabel(resumeConfirm.session.agent_type)}</span>
             </div>
             <p className="mt-3 text-body text-[var(--text-secondary)]">

@@ -134,6 +134,8 @@ export const messages: Record<Locale, Messages> = {
     'filter.sort.desc': 'Descending',
     'filter.sort.toggleOrder': 'Sort order: {order}. Click to toggle.',
     'filter.modelsLabel': 'Filter sessions by model',
+    'filter.clearProject': 'Clear project filter',
+    'filter.clearModel': 'Clear model filter',
     'minimap.estimated': 'estimated',
     'minimap.turnTitle': 'Turn {turn}',
     'minimap.tokenLabel': 'Token',
@@ -1420,6 +1422,13 @@ export const messages: Record<Locale, Messages> = {
     'sidebar.noMatches': 'No matching sessions',
     'sidebar.tryAnother': 'Try another keyword or clear filters',
     'sidebar.clearFilters': 'Clear filters',
+    'sidebar.restoreFilters': 'Restore previous filters',
+    'sidebar.filtersRelaxedHelp': ({ count }) => (
+      Number(count) === 1
+        ? 'Temporarily relaxed 1 filter to show this search result'
+        : `Temporarily relaxed ${count} filters to show this search result`
+    ),
+    'sidebar.dismissRestoreFilters': 'Dismiss restore-filters notice',
     'sidebar.live': 'Live',
     'sidebar.disconnected': 'Connection lost',
     'sidebar.disconnectedHelp': 'The live connection to the backend was lost. The list will refresh when it reconnects.',
@@ -1773,6 +1782,8 @@ export const messages: Record<Locale, Messages> = {
     'filter.sort.desc': '降序',
     'filter.sort.toggleOrder': '排序方向：{order}。点击切换。',
     'filter.modelsLabel': '按模型筛选会话',
+    'filter.clearProject': '清除项目筛选',
+    'filter.clearModel': '清除模型筛选',
     'minimap.estimated': '估算',
     'minimap.turnTitle': 'Turn {turn}',
     'minimap.tokenLabel': 'Token',
@@ -3059,6 +3070,9 @@ export const messages: Record<Locale, Messages> = {
     'sidebar.noMatches': '未找到匹配的会话',
     'sidebar.tryAnother': '尝试其他关键词或清除筛选条件',
     'sidebar.clearFilters': '清除筛选',
+    'sidebar.restoreFilters': '恢复之前的筛选',
+    'sidebar.filtersRelaxedHelp': '已临时放宽 {count} 项筛选以显示该搜索结果',
+    'sidebar.dismissRestoreFilters': '关闭恢复筛选提示',
     'sidebar.live': '活跃中',
     'sidebar.disconnected': '连接已断开',
     'sidebar.disconnectedHelp': '与后端的实时连接已断开；恢复后列表会自动刷新。',
