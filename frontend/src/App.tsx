@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Sidebar from './components/Sidebar'
 import HomeDashboard from './components/HomeDashboard'
 import ReplayView from './components/ReplayView'
 import FileViewer from './components/FileViewer'
 import CodingQuotaDialog from './components/CodingQuotaDialog'
 import SnippetPage from './components/SnippetPage'
-import { PanelLeftOpenIcon } from './components/icons'
+import { SidebarControlContext } from './components/GlobalSearch'
 import type { BookmarkChange } from './bookmarkState'
-import { useI18n } from './i18n'
 import { emptyHomeQuery, type HomeQuery, type SessionSearchMatch } from './api'
+import { resolveSearchTarget } from './toolbarState'
 import {
   buildUrlForHash,
   createInitialRouteState,
@@ -54,7 +54,6 @@ function modifierShortcut(key: string): string {
 }
 
 export default function App() {
-  const { t } = useI18n()
   const [routeState, setRouteState] = useState<AppRouteState>(() => createInitialRouteState(window.location.hash))
   const routeStateRef = useRef<AppRouteState>(routeState)
   const [sidebarHidden, setSidebarHidden] = useState(readSidebarHidden)
@@ -110,6 +109,19 @@ export default function App() {
     setSidebarHidden(hidden)
   }, [])
 
+  const showSidebar = useCallback(() => {
+    persistSidebarHidden(false)
+  }, [persistSidebarHidden])
+
+  const sidebarControlValue = useMemo(
+    () => ({
+      sidebarHidden,
+      onShowSidebar: showSidebar,
+      sessionListShortcut,
+    }),
+    [sidebarHidden, showSidebar, sessionListShortcut],
+  )
+
   const toggleSessionList = useCallback(() => {
     setSidebarHidden(hidden => {
       const nextHidden = !hidden
@@ -158,9 +170,12 @@ export default function App() {
       applyRouteTransition(transition)
       return
     }
-    setSearchTarget(focusSidebar && resolvedAgent && nextSearchQuery
-      ? { sessionId: resolvedId, agentType: resolvedAgent, query: nextSearchQuery, match }
-      : null)
+    setSearchTarget(resolveSearchTarget({
+      sessionId: resolvedId,
+      agentType: resolvedAgent,
+      searchQuery: nextSearchQuery,
+      match,
+    }))
     setSearchRootRef(focusSidebar && rootRef && resolvedAgent
       ? { sessionId: resolvedId, childAgentType: resolvedAgent, root: rootRef }
       : null)
@@ -206,63 +221,49 @@ export default function App() {
           }}
         />
       </div>
-      {sidebarHidden && (
-        <div
-          className="flex h-full w-8 flex-shrink-0 flex-col items-center border-r border-[var(--border-default)] bg-[var(--bg-surface)] pt-2"
-          data-testid="sidebar-show-rail"
-        >
-          <button
-            type="button"
-            onClick={() => persistSidebarHidden(false)}
-            className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-            aria-label={t('app.openSessions')}
-            title={t('app.openSessionsTitle', { shortcut: sessionListShortcut })}
-            aria-controls="session-sidebar"
-            aria-expanded={false}
-            data-testid="sidebar-show"
-          >
-            <PanelLeftOpenIcon />
-          </button>
-        </div>
-      )}
-      <div className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {selectedId ? (
-          <ReplayView
-            sessionId={selectedId}
-            searchTarget={searchTarget}
-            searchRootRef={searchRootRef}
-            onSelect={selectSession}
-            onSessionAgentResolved={handleSessionAgentResolved}
-            searchQuery={searchQuery}
-            onSearchQueryChange={setSearchQuery}
-            onHome={showHome}
-            onOpenCodingQuotas={() => setShowCodingQuotas(true)}
-            bookmarkChange={bookmarkChange}
-            onBookmarkChange={setBookmarkChange}
-          />
-        ) : (
-          <HomeDashboard
-            query={homeQuery}
-            onQueryChange={setHomeQuery}
-            searchQuery={searchQuery}
-            onSearchQueryChange={setSearchQuery}
-            onSelect={selectSession}
-            onOpenCodingQuotas={() => setShowCodingQuotas(true)}
-          />
-        )}
-        {snippetsRoute && (
-          <div className="absolute inset-0 z-[220] overflow-hidden bg-[var(--bg-primary)]" data-testid="snippets-overlay">
-            <SnippetPage
-              onBack={() => {
-                applyRouteTransition(transitionCloseSnippetsBack(routeStateRef.current, window.location.hash))
-              }}
-              onOpenSource={(snippet) => {
-                selectSession(snippet.session_id, snippet.agent_type)
-              }}
+      <SidebarControlContext.Provider value={sidebarControlValue}>
+        <div className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          {selectedId ? (
+            <ReplayView
+              sessionId={selectedId}
+              searchTarget={searchTarget}
+              searchRootRef={searchRootRef}
+              onSelect={selectSession}
+              onSessionAgentResolved={handleSessionAgentResolved}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              onHome={showHome}
+              onOpenCodingQuotas={() => setShowCodingQuotas(true)}
+              bookmarkChange={bookmarkChange}
+              onBookmarkChange={setBookmarkChange}
+              sidebarHidden={sidebarHidden}
+              onShowSidebar={showSidebar}
+              sessionListShortcut={sessionListShortcut}
             />
-          </div>
-        )}
-      </div>
+          ) : (
+            <HomeDashboard
+              query={homeQuery}
+              onQueryChange={setHomeQuery}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              onSelect={selectSession}
+              onOpenCodingQuotas={() => setShowCodingQuotas(true)}
+            />
+          )}
+          {snippetsRoute && (
+            <div className="absolute inset-0 z-[220] overflow-hidden bg-[var(--bg-primary)]" data-testid="snippets-overlay">
+              <SnippetPage
+                onBack={() => {
+                  applyRouteTransition(transitionCloseSnippetsBack(routeStateRef.current, window.location.hash))
+                }}
+                onOpenSource={(snippet) => {
+                  selectSession(snippet.session_id, snippet.agent_type)
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </SidebarControlContext.Provider>
       {showCodingQuotas && <CodingQuotaDialog onClose={() => setShowCodingQuotas(false)} />}
     </div>
   )
