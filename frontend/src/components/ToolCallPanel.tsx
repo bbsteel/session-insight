@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MiniMapPosition, PositionsResponse } from '../types'
 import { formatNumber, useI18n } from '../i18n'
 import { NavigationFilterPill, NavigationFilterSelectionActions } from './NavigationFilterPill'
-import NavigationPanelHeader from './NavigationPanelHeader'
+import NavigationPanelHeader, { NavigationPanelResizer, useNavPanelWidth } from './NavigationPanelHeader'
+import { NAV_PANEL_STORAGE_KEYS, navPanelContainerClass } from '../dockPanelLayout'
 
 // 工具调用管理面板:按时序列出会话的所有工具调用(kind === 'tool' 的
 // positions),支持按工具类型筛选、文字过滤、展开查看参数、点击跳转到终端
@@ -126,8 +127,6 @@ const summaryClampStyle: React.CSSProperties = {
   wordBreak: 'break-all',
 }
 
-const WIDE_STORAGE_KEY = 'si-toolpanel-wide'
-
 export default function ToolCallPanel({
   positions,
   building,
@@ -145,12 +144,14 @@ export default function ToolCallPanel({
   // from the legacy empty-set-as-all behavior.
   const [selectedToolNames, setSelectedToolNames] = useState<Set<string> | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  // 宽/标准两档宽度,记忆到本地;浮层不占终端布局,加宽零成本。
-  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_STORAGE_KEY) === '1')
-  const toggleWide = () => setWide(w => {
-    localStorage.setItem(WIDE_STORAGE_KEY, w ? '0' : '1')
-    return !w
-  })
+  const {
+    panelWidth,
+    wide,
+    setLiveWidth,
+    commitWidth,
+    toggleWide,
+    resetWidth,
+  } = useNavPanelWidth(NAV_PANEL_STORAGE_KEYS.tool.width, NAV_PANEL_STORAGE_KEYS.tool.legacyWide)
 
   // Report the rendered width rather than the nominal 420/640px so the
   // terminal search bar also handles the panel's responsive max-width.
@@ -257,7 +258,21 @@ export default function ToolCallPanel({
   }
 
   return (
-    <aside ref={panelRef} data-testid="navigation-panel" className={`absolute inset-y-0 right-0 z-10 flex max-w-[calc(100%-24px)] flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[-8px_0_24px_rgba(0,0,0,0.35)] ${wide ? 'w-[640px]' : 'w-[420px]'}`}>
+    <aside
+      ref={panelRef}
+      data-testid="navigation-panel"
+      data-docked={pinned ? 'true' : 'false'}
+      className={navPanelContainerClass(pinned)}
+      style={{ width: `${panelWidth}px` }}
+    >
+      <NavigationPanelResizer
+        panelRef={panelRef}
+        width={panelWidth}
+        onWidthChange={setLiveWidth}
+        onWidthCommit={commitWidth}
+        onResetWidth={resetWidth}
+        label={t('panel.resize')}
+      />
       <NavigationPanelHeader
         title={t('replay.toolCalls')}
         count={filtering
@@ -270,8 +285,8 @@ export default function ToolCallPanel({
         onClose={onClose}
         pinLabel={t('panel.pin')}
         pinnedLabel={t('panel.pinned')}
-        pinTitle={t('panel.pinHelp')}
-        unpinTitle={t('panel.unpinHelp')}
+        pinTitle={t('panel.dockHelp')}
+        unpinTitle={t('panel.undockHelp')}
         widenLabel={t('panel.widen')}
         standardLabel={t('panel.standard')}
         widenTitle={t('panel.widen')}

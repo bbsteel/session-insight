@@ -4,7 +4,8 @@ import AgentIcon from './AgentIcon'
 import UserAvatar from './UserAvatar'
 import { formatNumber, useI18n } from '../i18n'
 import { NavigationFilterPill, NavigationFilterSelectionActions } from './NavigationFilterPill'
-import NavigationPanelHeader from './NavigationPanelHeader'
+import NavigationPanelHeader, { NavigationPanelResizer, useNavPanelWidth } from './NavigationPanelHeader'
+import { NAV_PANEL_STORAGE_KEYS, navPanelContainerClass } from '../dockPanelLayout'
 
 // 交互消息面板:按时间序列出会话的用户消息(kind === 'user')和助手回复
 // (kind === 'assistant',每个连续文本块一条),两类消息各有筛选胶囊(默认全选,
@@ -68,7 +69,6 @@ const summaryClampStyle: React.CSSProperties = {
   wordBreak: 'break-all',
 }
 
-const WIDE_STORAGE_KEY = 'si-userpanel-wide'
 const KINDS_STORAGE_KEY = 'si-interaction-kinds'
 const ALL_KINDS: InteractionKind[] = ['user', 'assistant']
 
@@ -111,12 +111,14 @@ export default function UserMessagePanel({
   const panelRef = useRef<HTMLElement>(null)
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  // 宽/标准两档宽度,记忆到本地;浮层不占终端布局,加宽零成本。
-  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_STORAGE_KEY) === '1')
-  const toggleWide = () => setWide(w => {
-    localStorage.setItem(WIDE_STORAGE_KEY, w ? '0' : '1')
-    return !w
-  })
+  const {
+    panelWidth,
+    wide,
+    setLiveWidth,
+    commitWidth,
+    toggleWide,
+    resetWidth,
+  } = useNavPanelWidth(NAV_PANEL_STORAGE_KEYS.user.width, NAV_PANEL_STORAGE_KEYS.user.legacyWide)
 
   // Report the rendered width rather than the nominal 420/640px so the
   // terminal search bar also handles the panel's responsive max-width.
@@ -189,7 +191,21 @@ export default function UserMessagePanel({
   }
 
   return (
-    <aside ref={panelRef} data-testid="navigation-panel" className={`absolute inset-y-0 right-0 z-10 flex max-w-[calc(100%-24px)] flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[-8px_0_24px_rgba(0,0,0,0.35)] ${wide ? 'w-[640px]' : 'w-[420px]'}`}>
+    <aside
+      ref={panelRef}
+      data-testid="navigation-panel"
+      data-docked={pinned ? 'true' : 'false'}
+      className={navPanelContainerClass(pinned)}
+      style={{ width: `${panelWidth}px` }}
+    >
+      <NavigationPanelResizer
+        panelRef={panelRef}
+        width={panelWidth}
+        onWidthChange={setLiveWidth}
+        onWidthCommit={commitWidth}
+        onResetWidth={resetWidth}
+        label={t('panel.resize')}
+      />
       <NavigationPanelHeader
         title={t('replay.messages')}
         count={filtering ? `${formatNumber(locale, visible.length)}/${formatNumber(locale, kindFiltered.length)}` : formatNumber(locale, kindFiltered.length)}
@@ -200,8 +216,8 @@ export default function UserMessagePanel({
         onClose={onClose}
         pinLabel={t('panel.pin')}
         pinnedLabel={t('panel.pinned')}
-        pinTitle={t('panel.pinHelp')}
-        unpinTitle={t('panel.unpinHelp')}
+        pinTitle={t('panel.dockHelp')}
+        unpinTitle={t('panel.undockHelp')}
         widenLabel={t('panel.widen')}
         standardLabel={t('panel.standard')}
         widenTitle={t('panel.widen')}

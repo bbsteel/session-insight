@@ -19,7 +19,8 @@ import {
 } from './icons'
 import { formatNumber, useI18n } from '../i18n'
 import { NavigationFilterPill, NavigationFilterSelectionActions } from './NavigationFilterPill'
-import NavigationPanelHeader from './NavigationPanelHeader'
+import NavigationPanelHeader, { NavigationPanelResizer, useNavPanelWidth } from './NavigationPanelHeader'
+import { NAV_PANEL_STORAGE_KEYS, navPanelContainerClass } from '../dockPanelLayout'
 
 // 关键事件大纲面板(v0.6.1):由后端共享分类器产生的稀疏 outline positions
 // 驱动,默认只包含异常、上下文边界、文件修改和关键验证结果四类。面板负责
@@ -38,8 +39,6 @@ interface Props {
   onJump: (lineStart: number, logicalStart?: number) => void
   onClose: () => void
 }
-
-const WIDE_STORAGE_KEY = 'si-outline-panel-wide'
 
 const CATEGORY_META: Record<OutlineCategory, { icon: (cls?: string) => React.ReactNode; color: string }> = {
   anomaly: { icon: cls => <AlertTriangleIcon className={cls} />, color: 'var(--accent-red, #f7768e)' },
@@ -69,11 +68,14 @@ export default function KeyEventOutlinePanel({
   const listRef = useRef<HTMLDivElement>(null)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_STORAGE_KEY) === '1')
-  const toggleWide = () => setWide(w => {
-    localStorage.setItem(WIDE_STORAGE_KEY, w ? '0' : '1')
-    return !w
-  })
+  const {
+    panelWidth,
+    wide,
+    setLiveWidth,
+    commitWidth,
+    toggleWide,
+    resetWidth,
+  } = useNavPanelWidth(NAV_PANEL_STORAGE_KEYS.outline.width, NAV_PANEL_STORAGE_KEYS.outline.legacyWide)
 
   useLayoutEffect(() => {
     const panel = panelRef.current
@@ -161,7 +163,21 @@ export default function KeyEventOutlinePanel({
   }
 
   return (
-    <aside ref={panelRef} data-testid="navigation-panel" className={`absolute inset-y-0 right-0 z-10 flex max-w-[calc(100%-24px)] flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[-8px_0_24px_rgba(0,0,0,0.35)] ${wide ? 'w-[640px]' : 'w-[420px]'}`}>
+    <aside
+      ref={panelRef}
+      data-testid="navigation-panel"
+      data-docked={pinned ? 'true' : 'false'}
+      className={navPanelContainerClass(pinned)}
+      style={{ width: `${panelWidth}px` }}
+    >
+      <NavigationPanelResizer
+        panelRef={panelRef}
+        width={panelWidth}
+        onWidthChange={setLiveWidth}
+        onWidthCommit={commitWidth}
+        onResetWidth={resetWidth}
+        label={t('panel.resize')}
+      />
       <NavigationPanelHeader
         title={t('replay.outline')}
         count={visible.length === items.length
@@ -174,8 +190,8 @@ export default function KeyEventOutlinePanel({
         onClose={onClose}
         pinLabel={t('panel.pin')}
         pinnedLabel={t('panel.pinned')}
-        pinTitle={t('panel.pinHelp')}
-        unpinTitle={t('panel.unpinHelp')}
+        pinTitle={t('panel.dockHelp')}
+        unpinTitle={t('panel.undockHelp')}
         widenLabel={t('panel.widen')}
         standardLabel={t('panel.standard')}
         widenTitle={t('panel.widen')}
