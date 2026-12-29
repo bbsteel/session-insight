@@ -25,6 +25,7 @@ import { copySessionIdToClipboard, sessionCopyId } from '../copySessionId'
 import { preloadedResumePlanForCopy, presentSidebarResume } from '../resumePresentation'
 
 const SIDEBAR_WIDTH_KEY = 'sidebar-width'
+const VIRTUOSO_COMPONENTS = { Footer: () => <div className="h-4" /> }
 
 function readStorage(key: string): string | null {
   try {
@@ -728,7 +729,10 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     }
   }, [modelFilter, modelEntries])
 
-  const SessionRow = ({ session }: { session: SessionSummary }) => {
+  // Render helper (not an inline component) so Sidebar re-renders — e.g.
+  // dismissing the context menu on capture-phase mousedown — reconcile row
+  // DOM nodes in place and preserve the pending click/contextmenu event.
+  const renderSessionRow = (session: SessionSummary) => {
     const selected = session.id === selectedId && (!selectedAgentType || session.agent_type === selectedAgentType)
     const repo = session.repository || ''
     const branch = session.branch || ''
@@ -1046,10 +1050,10 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
             className="h-full"
             data={filtered}
             computeItemKey={(_, s) => s.id}
-            components={{ Footer: () => <div className="h-4" /> }}
+            components={VIRTUOSO_COMPONENTS}
             itemContent={(_, s) => (
               <div className="py-0.5">
-                <SessionRow session={s} />
+                {renderSessionRow(s)}
               </div>
             )}
           />
