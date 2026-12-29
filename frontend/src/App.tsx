@@ -9,7 +9,20 @@ import { PanelLeftOpenIcon } from './components/icons'
 import type { BookmarkChange } from './bookmarkState'
 import { useI18n } from './i18n'
 import { emptyHomeQuery, type HomeQuery, type SessionSearchMatch } from './api'
-import { parseSessionRoute } from './sessionLink'
+import {
+  buildUrlForHash,
+  createInitialRouteState,
+  isSnippetsHash,
+  parseFileRoute,
+  transitionBackfillSessionAgent,
+  transitionCloseSnippetsBack,
+  transitionLocationHashChange,
+  transitionSelectSession,
+  transitionSessionDeleted,
+  transitionShowHome,
+  type AppRouteState,
+  type RouteTransition,
+} from './sessionLink'
 
 const SIDEBAR_HIDDEN_KEY = 'si-sidebar-hidden'
 
@@ -40,55 +53,57 @@ function modifierShortcut(key: string): string {
   return /Mac|iPhone|iPad|iPod/i.test(platform) ? `⌘${key}` : `Ctrl+${key}`
 }
 
-// Hash route for the new-tab file viewer (#/file?path=…&cwd=…): the Go embed
-// file server only knows "/", so client-side hash routing keeps it zero-config.
-function parseFileRoute(): { path: string; cwd: string; line?: number } | null {
-  const hash = window.location.hash
-  if (!hash.startsWith('#/file?')) return null
-  const params = new URLSearchParams(hash.slice('#/file?'.length))
-  const path = params.get('path')
-  if (!path) return null
-  const rawLine = Number(params.get('line'))
-  return { path, cwd: params.get('cwd') ?? '', line: Number.isInteger(rawLine) && rawLine > 0 ? rawLine : undefined }
-}
-
 export default function App() {
   const { t } = useI18n()
-  const [hash, setHash] = useState(() => window.location.hash)
-  const currentHashRef = useRef(window.location.hash)
-  const snippetReturnHashRef = useRef<string | null>(null)
-  useEffect(() => {
-    const updateHash = () => {
-      const nextHash = window.location.hash
-      if (nextHash === '#/snippets' && currentHashRef.current !== '#/snippets') {
-        snippetReturnHashRef.current = currentHashRef.current
-      }
-      currentHashRef.current = nextHash
-      setHash(nextHash)
-    }
-    window.addEventListener('hashchange', updateHash)
-    return () => window.removeEventListener('hashchange', updateHash)
-  }, [])
-  const fileRoute = parseFileRoute()
-  const snippetsRoute = hash === '#/snippets'
-  // #/session/<agentType>/<id> opens a specific session directly (new-tab
-  // entry point); parsed once at mount like the file route.
-  const [sessionRoute] = useState(() => (fileRoute || snippetsRoute ? null : parseSessionRoute(window.location.hash)))
-  const [selectedId, setSelectedId] = useState<string | null>(sessionRoute?.id ?? null)
-  const [selectedAgentType, setSelectedAgentType] = useState<string | null>(sessionRoute?.agentType ?? null)
+  const [routeState, setRouteState] = useState<AppRouteState>(() => createInitialRouteState(window.location.hash))
+  const routeStateRef = useRef<AppRouteState>(routeState)
   const [sidebarHidden, setSidebarHidden] = useState(readSidebarHidden)
   const [showCodingQuotas, setShowCodingQuotas] = useState(false)
   const [homeQuery, setHomeQuery] = useState<HomeQuery>(emptyHomeQuery)
   const [bookmarkChange, setBookmarkChange] = useState<BookmarkChange | null>(null)
-  const [sidebarFocusTarget, setSidebarFocusTarget] = useState<{ id: string; agentType: string } | null>(
-    sessionRoute ? { id: sessionRoute.id, agentType: sessionRoute.agentType } : null,
-  )
   const [searchQuery, setSearchQuery] = useState('')
   const [searchTarget, setSearchTarget] = useState<{ sessionId: string; agentType: string; query: string; match?: SessionSearchMatch } | null>(null)
   // Root ancestor of a subagent session opened from global search: ReplayView
   // shows the child transcript but offers a back-to-parent breadcrumb.
   const [searchRootRef, setSearchRootRef] = useState<{ sessionId: string; childAgentType: string; root: { id: string; agentType: string; name: string } } | null>(null)
   const sessionListShortcut = modifierShortcut('B')
+
+  const applyRouteTransition = useCallback((transition: RouteTransition) => {
+    routeStateRef.current = transition.state
+    if (transition.historyAction.kind === 'push') {
+      const nextUrl = buildUrlForHash(window.location.pathname, window.location.search, transition.historyAction.hash)
+      window.history.pushState(null, '', nextUrl)
+    } else if (transition.historyAction.kind === 'replace') {
+      const nextUrl = buildUrlForHash(window.location.pathname, window.location.search, transition.historyAction.hash)
+      window.history.replaceState(null, '', nextUrl)
+    }
+    setRouteState(transition.state)
+  }, [])
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const nextHash = window.location.hash
+      const prev = routeStateRef.current
+      const next = transitionLocationHashChange(prev, nextHash)
+      if (next === prev) return
+      routeStateRef.current = next
+      setRouteState(next)
+      if (!isSnippetsHash(next.hash)) {
+        setSearchTarget(null)
+        setSearchRootRef(null)
+      }
+    }
+    window.addEventListener('popstate', syncFromLocation)
+    window.addEventListener('hashchange', syncFromLocation)
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation)
+      window.removeEventListener('hashchange', syncFromLocation)
+    }
+  }, [])
+
+  const fileRoute = parseFileRoute(routeState.hash)
+  const snippetsRoute = isSnippetsHash(routeState.hash)
+  const { selectedId, selectedAgentType, sidebarFocusTarget } = routeState
 
   const persistSidebarHidden = useCallback((hidden: boolean) => {
     writeSidebarHidden(hidden)
@@ -115,29 +130,50 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKey, true)
   }, [toggleSessionList])
 
-  const showHome = () => {
-    setSelectedId(null)
-    setSelectedAgentType(null)
+  const showHome = useCallback(() => {
     setSearchTarget(null)
     setSearchRootRef(null)
-    if (window.location.hash.startsWith('#/session/')) {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search)
-      currentHashRef.current = window.location.hash
-      setHash(currentHashRef.current)
-    }
-  }
+    applyRouteTransition(transitionShowHome(routeStateRef.current, window.location.hash))
+  }, [applyRouteTransition])
 
-  const selectSession = (id: string, agentType?: string, focusSidebar = false, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => {
-    setSelectedId(id)
-    setSelectedAgentType(agentType ?? null)
-    // The sidebar lists root sessions only: a subagent hit lands on its root
-    // ancestor (rootRef), everything else lands on itself.
-    const landing = rootRef && agentType ? { id: rootRef.id, agentType: rootRef.agentType } : { id, agentType: agentType ?? '' }
-    setSidebarFocusTarget(focusSidebar && agentType ? landing : null)
-    setSearchTarget(focusSidebar && agentType && searchQuery ? { sessionId: id, agentType, query: searchQuery, match } : null)
-    setSearchRootRef(focusSidebar && rootRef && agentType ? { sessionId: id, childAgentType: agentType, root: rootRef } : null)
+  const selectSession = useCallback((
+    id: string,
+    agentType?: string,
+    focusSidebar = false,
+    nextSearchQuery?: string,
+    rootRef?: { id: string; agentType: string; name: string },
+    match?: SessionSearchMatch,
+  ) => {
+    const transition = transitionSelectSession(routeStateRef.current, window.location.hash, {
+      id,
+      agentType,
+      focusSidebar,
+      rootRef,
+    })
+    const resolvedAgent = transition.state.selectedAgentType
+    const resolvedId = transition.state.selectedId
+    if (!resolvedId) {
+      setSearchTarget(null)
+      setSearchRootRef(null)
+      applyRouteTransition(transition)
+      return
+    }
+    setSearchTarget(focusSidebar && resolvedAgent && nextSearchQuery
+      ? { sessionId: resolvedId, agentType: resolvedAgent, query: nextSearchQuery, match }
+      : null)
+    setSearchRootRef(focusSidebar && rootRef && resolvedAgent
+      ? { sessionId: resolvedId, childAgentType: resolvedAgent, root: rootRef }
+      : null)
+    applyRouteTransition(transition)
     if (focusSidebar) persistSidebarHidden(false)
-  }
+  }, [applyRouteTransition, persistSidebarHidden])
+
+  const handleSessionAgentResolved = useCallback((id: string, agentType: string) => {
+    const transition = transitionBackfillSessionAgent(routeStateRef.current, window.location.hash, id, agentType)
+    if (transition.state !== routeStateRef.current || transition.historyAction.kind !== 'none') {
+      applyRouteTransition(transition)
+    }
+  }, [applyRouteTransition])
 
   if (fileRoute) {
     return <FileViewer path={fileRoute.path} cwd={fileRoute.cwd} line={fileRoute.line} />
@@ -157,9 +193,15 @@ export default function App() {
           bookmarkChange={bookmarkChange}
           onBookmarkChange={setBookmarkChange}
           onSessionDeleted={(session) => {
-            if (session.id === selectedId) {
-              setSelectedId(null)
-              setSelectedAgentType(null)
+            const prevSelected = routeStateRef.current.selectedId
+            const transition = transitionSessionDeleted(routeStateRef.current, window.location.hash, {
+              id: session.id,
+              agentType: session.agent_type,
+            })
+            if (prevSelected !== null && transition.state.selectedId === null) {
+              setSearchTarget(null)
+              setSearchRootRef(null)
+              applyRouteTransition(transition)
             }
           }}
         />
@@ -190,6 +232,7 @@ export default function App() {
             searchTarget={searchTarget}
             searchRootRef={searchRootRef}
             onSelect={selectSession}
+            onSessionAgentResolved={handleSessionAgentResolved}
             searchQuery={searchQuery}
             onSearchQueryChange={setSearchQuery}
             onHome={showHome}
@@ -211,15 +254,10 @@ export default function App() {
           <div className="absolute inset-0 z-[220] overflow-hidden bg-[var(--bg-primary)]" data-testid="snippets-overlay">
             <SnippetPage
               onBack={() => {
-                const returnHash = snippetReturnHashRef.current ?? ''
-                snippetReturnHashRef.current = null
-                window.location.hash = returnHash
+                applyRouteTransition(transitionCloseSnippetsBack(routeStateRef.current, window.location.hash))
               }}
               onOpenSource={(snippet) => {
                 selectSession(snippet.session_id, snippet.agent_type)
-                const returnHash = snippetReturnHashRef.current ?? ''
-                snippetReturnHashRef.current = null
-                window.location.hash = returnHash
               }}
             />
           </div>
