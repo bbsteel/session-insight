@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, useRef, useMemo, startTransition } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, useRef, useMemo, startTransition, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchCollaborationSummaries, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged, type BackingSessionSummary, type CollaborationDetailResponse, type SessionSearchMatch } from '../api'
 import { DEFAULT_FILE_OPEN_EXTS, extractPathMatches, extractPathsAt, parseExtList, type PathMatch } from '../filePathDetection'
@@ -49,7 +49,9 @@ import {
   type TokenDisplayMode,
 } from '../tokenDisplayPrefs'
 import { formatDate, formatNumber, useI18n, type Locale } from '../i18n'
-import { openOnModifiedClick, rightNavPanelInset } from '../sessionLink'
+import { openOnModifiedClick, rightNavPanelInset, sessionHref } from '../sessionLink'
+import { copySessionIdToClipboard } from '../copySessionId'
+import { commandPaletteShortcut } from '../commandPaletteModel'
 import { clampContextMenuPosition } from '../overlayPosition'
 import {
   computeToolbarDisclosure,
@@ -122,6 +124,29 @@ function writeCollabDockPrefs(mode: CollabDockMode, height: number, autoFit: boo
 // ping surfacing one replaces the graph instead of showing it forever.
 const COLLAB_TERMINAL_CODES = new Set(['session_not_found', 'collaboration_not_indexed', 'collaboration_unsupported'])
 
+export interface ReplayCommandActions {
+  switchToTerminal: () => void
+  switchToAnalytics: () => void
+  findInSession: () => void
+  toggleMessagesPanel: () => void
+  toggleToolsPanel: () => void
+  toggleOutlinePanel: () => void
+  togglePinRightPanel: () => void
+  toggleAIPanel: () => void
+  openGitEvidence: () => void
+  openRecordStatus: () => void
+  collapseAllFolds: () => void
+  expandAllFolds: () => void
+  toggleBookmark: () => void
+  jumpToTop: () => void
+  jumpToBottom: () => void
+  nextTurn: () => void
+  previousTurn: () => void
+  copySessionId: () => void
+  copySessionLink: () => void
+  exportSession: () => void
+}
+
 interface Props {
   searchQuery: string
   onSearchQueryChange: (query: string) => void
@@ -132,6 +157,7 @@ interface Props {
   searchRootRef?: { sessionId: string; childAgentType: string; root: { id: string; agentType: string; name: string } } | null
   onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => void
   onSessionAgentResolved?: (id: string, agentType: string) => void
+  onSessionMetaChange?: (meta: { id: string; agentType: string; title: string } | null) => void
   onHome?: () => void
   onOpenCodingQuotas?: () => void
   bookmarkChange?: BookmarkChange | null
@@ -139,6 +165,9 @@ interface Props {
   sidebarHidden?: boolean
   onShowSidebar?: () => void
   sessionListShortcut?: string
+  hideGlobalSearch?: boolean
+  isSecondaryPane?: boolean
+  commandActionsRef?: MutableRefObject<ReplayCommandActions | null>
 }
 
 function fmtTokens(
@@ -167,6 +196,7 @@ export default function ReplayView({
   searchRootRef,
   onSelect,
   onSessionAgentResolved,
+  onSessionMetaChange,
   onHome,
   onOpenCodingQuotas,
   bookmarkChange,
@@ -174,10 +204,16 @@ export default function ReplayView({
   sidebarHidden,
   onShowSidebar,
   sessionListShortcut,
+  hideGlobalSearch = false,
+  isSecondaryPane = false,
+  commandActionsRef,
 }: Props) {
   const { locale, t } = useI18n()
+  const paneRootRef = useRef<HTMLElement | null>(null)
   const onSessionAgentResolvedRef = useRef(onSessionAgentResolved)
   onSessionAgentResolvedRef.current = onSessionAgentResolved
+  const onSessionMetaChangeRef = useRef(onSessionMetaChange)
+  onSessionMetaChangeRef.current = onSessionMetaChange
   const [session, setSession] = useState<SessionDetail | null>(null)
   const [capPanelOpen, setCapPanelOpen] = useState(false)
   const [recordPanelOpen, setRecordPanelOpen] = useState(false)
@@ -1281,6 +1317,11 @@ export default function ReplayView({
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
         const target = e.target
+        if (isSecondaryPane) {
+          if (!(target instanceof Node) || !paneRootRef.current?.contains(target)) return
+        } else if (target instanceof HTMLElement && target.closest('[data-testid="split-secondary-pane"]')) {
+          return
+        }
         // Keep Ctrl+F when focus is in the find bar or xterm's helper textarea.
         const inTerminalFind = target instanceof HTMLElement && !!target.closest(
           '[data-testid="terminal-search-bar"], .xterm',
@@ -1297,7 +1338,7 @@ export default function ReplayView({
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [sessionId, openTerminalSearch])
+  }, [sessionId, openTerminalSearch, isSecondaryPane])
 
   // Ctrl+C / Ctrl+Shift+C / Ctrl+Insert to copy terminal selection.
   // Capture phase: xterm's helper textarea stops keydown propagation before
@@ -1946,6 +1987,12 @@ export default function ReplayView({
   useEffect(() => {
     if (!sessionId || !session?.turns?.length) return
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isSecondaryPane) {
+        const target = e.target
+        if (!(target instanceof Node) || !paneRootRef.current?.contains(target)) return
+      } else if (e.target instanceof HTMLElement && e.target.closest('[data-testid="split-secondary-pane"]')) {
+        return
+      }
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -1959,7 +2006,165 @@ export default function ReplayView({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [jump, session?.turns?.length, sessionId, childContext, returnToParentSession])
+  }, [jump, session?.turns?.length, sessionId, childContext, returnToParentSession, isSecondaryPane])
+
+  useEffect(() => {
+    if (!session || session.id !== sessionId) {
+      onSessionMetaChangeRef.current?.(null)
+      return
+    }
+    onSessionMetaChangeRef.current?.({
+      id: session.id,
+      agentType: session.agent_type,
+      title: formatSessionToolbarTitle(session),
+    })
+  }, [session, sessionId])
+
+  useEffect(() => {
+    if (!commandActionsRef) return
+    if (!sessionId || !session) {
+      commandActionsRef.current = null
+      return
+    }
+    commandActionsRef.current = {
+      switchToTerminal: () => {
+        startTransition(() => setViewMode('terminal'))
+      },
+      switchToAnalytics: () => {
+        startTransition(() => setViewMode('analytics'))
+      },
+      findInSession: () => {
+        openTerminalSearch()
+      },
+      toggleMessagesPanel: () => {
+        setViewMode('terminal')
+        setShowUserPanel(v => {
+          const next = !v
+          if (next) {
+            setShowToolPanel(false)
+            setShowOutlinePanel(false)
+            setToolFilterRequest(null)
+          } else {
+            setNavPinned(false)
+          }
+          return next
+        })
+      },
+      toggleToolsPanel: () => {
+        setViewMode('terminal')
+        setShowToolPanel(v => {
+          const next = !v
+          if (next) {
+            setShowUserPanel(false)
+            setShowOutlinePanel(false)
+          } else {
+            setToolFilterRequest(null)
+            setNavPinned(false)
+          }
+          return next
+        })
+      },
+      toggleOutlinePanel: () => {
+        setViewMode('terminal')
+        setShowOutlinePanel(v => {
+          const next = !v
+          if (next) {
+            setShowUserPanel(false)
+            setShowToolPanel(false)
+            setToolFilterRequest(null)
+          } else {
+            setNavPinned(false)
+          }
+          return next
+        })
+      },
+      togglePinRightPanel: () => {
+        setViewMode('terminal')
+        if (showUserPanel || showToolPanel || showOutlinePanel) {
+          setNavPinned(p => !p)
+        } else {
+          setShowUserPanel(true)
+          setShowToolPanel(false)
+          setShowOutlinePanel(false)
+          setNavPinned(true)
+        }
+      },
+      toggleAIPanel: () => {
+        setShowAIPanel(v => !v)
+      },
+      openGitEvidence: () => {
+        setGitPanelOpen(true)
+      },
+      openRecordStatus: () => {
+        setRecordPanelOpen(true)
+      },
+      collapseAllFolds: () => {
+        setViewMode('terminal')
+        if (folds.length > 0) {
+          termControlRef.current?.setFoldsCollapsed(folds.map(f => f.key), true, null)
+        }
+      },
+      expandAllFolds: () => {
+        setViewMode('terminal')
+        if (folds.length > 0) {
+          termControlRef.current?.setFoldsCollapsed(folds.map(f => f.key), false, null)
+        }
+      },
+      toggleBookmark: () => {
+        void toggleBookmark()
+      },
+      jumpToTop: () => {
+        setViewMode('terminal')
+        termControlRef.current?.scrollToLine(0)
+      },
+      jumpToBottom: () => {
+        setViewMode('terminal')
+        const ctrl = termControlRef.current
+        if (!ctrl) return
+        const metrics = ctrl.getMetrics()
+        ctrl.scrollToLine(Math.floor(metrics.scrollHeight / TERMINAL_LINE_HEIGHT))
+      },
+      nextTurn: () => {
+        setViewMode('terminal')
+        jump(1, 'turn')
+      },
+      previousTurn: () => {
+        setViewMode('terminal')
+        jump(-1, 'turn')
+      },
+      copySessionId: () => {
+        void copySessionIdToClipboard(session).then(ok => {
+          showNotice(ok ? 'success' : 'error', t(ok ? 'command.sessionIdCopied' : 'command.copyFailed'))
+        })
+      },
+      copySessionLink: () => {
+        const href = sessionHref(session.agent_type, session.id)
+        void navigator.clipboard.writeText(href).then(
+          () => showNotice('success', t('command.sessionLinkCopied')),
+          () => showNotice('error', t('command.copyFailed')),
+        )
+      },
+      exportSession: () => {
+        window.location.href = `/api/sessions/${encodeURIComponent(session.id)}/export`
+      },
+    }
+    return () => {
+      commandActionsRef.current = null
+    }
+  }, [
+    commandActionsRef,
+    folds,
+    jump,
+    openTerminalSearch,
+    session,
+    sessionId,
+    showNotice,
+    showOutlinePanel,
+    showToolPanel,
+    showUserPanel,
+    t,
+    toggleBookmark,
+  ])
 
   useEffect(() => {
     if (!sessionId) { setSession(null); setEdits([]); return }
@@ -2078,17 +2283,19 @@ export default function ReplayView({
   }, [turns.length, positionsData, positionsBuilding, viewMode])
 
   if (!sessionId) return (
-    <main className="flex-1 flex flex-col min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch
-        query={searchQuery}
-        onQueryChange={onSearchQueryChange}
-        onSelect={onSelect}
-        onOpenCodingQuotas={onOpenCodingQuotas}
-        sidebarHidden={sidebarHidden}
-        onShowSidebar={onShowSidebar}
-        sessionListShortcut={sessionListShortcut}
-        onHome={onHome}
-      />
+    <main ref={paneRootRef} className={`flex-1 flex flex-col ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
+      {!hideGlobalSearch && (
+        <GlobalSearch
+          query={searchQuery}
+          onQueryChange={onSearchQueryChange}
+          onSelect={onSelect}
+          onOpenCodingQuotas={onOpenCodingQuotas}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={onShowSidebar}
+          sessionListShortcut={sessionListShortcut}
+          onHome={onHome}
+        />
+      )}
       <div className="flex-1 flex items-center justify-center">
         <div className="text-center px-6">
           <div className="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--bg-inset)] text-nav text-[var(--text-muted)]">SI</div>
@@ -2100,17 +2307,19 @@ export default function ReplayView({
   )
 
   if (loading && !session) return (
-    <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch
-        query={searchQuery}
-        onQueryChange={onSearchQueryChange}
-        onSelect={onSelect}
-        onOpenCodingQuotas={onOpenCodingQuotas}
-        sidebarHidden={sidebarHidden}
-        onShowSidebar={onShowSidebar}
-        sessionListShortcut={sessionListShortcut}
-        onHome={onHome}
-      />
+    <main ref={paneRootRef} className={`flex-1 ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
+      {!hideGlobalSearch && (
+        <GlobalSearch
+          query={searchQuery}
+          onQueryChange={onSearchQueryChange}
+          onSelect={onSelect}
+          onOpenCodingQuotas={onOpenCodingQuotas}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={onShowSidebar}
+          sessionListShortcut={sessionListShortcut}
+          onHome={onHome}
+        />
+      )}
       <div className="p-4 space-y-3">{Array.from({ length: 3 }).map((_, i) => (
         <div key={i} className="rounded-lg border border-[var(--border-muted)] bg-[var(--bg-surface)] p-3">
           <div className="h-5 w-44 bg-[var(--bg-surface-hover)] rounded-sm animate-pulse" />
@@ -2132,17 +2341,19 @@ export default function ReplayView({
       : ''
     const emptySessionTitle = session ? formatSessionToolbarTitle(session) : ''
     return (
-      <main className="relative flex-1 min-w-[360px] bg-[var(--bg-surface)] flex flex-col">
-        <GlobalSearch
-          query={searchQuery}
-          onQueryChange={onSearchQueryChange}
-          onSelect={onSelect}
-          onOpenCodingQuotas={onOpenCodingQuotas}
-          sidebarHidden={sidebarHidden}
-          onShowSidebar={onShowSidebar}
-          sessionListShortcut={sessionListShortcut}
-          onHome={onHome}
-        />
+      <main ref={paneRootRef} className={`relative flex-1 ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)] flex flex-col`}>
+        {!hideGlobalSearch && (
+          <GlobalSearch
+            query={searchQuery}
+            onQueryChange={onSearchQueryChange}
+            onSelect={onSelect}
+            onOpenCodingQuotas={onOpenCodingQuotas}
+            sidebarHidden={sidebarHidden}
+            onShowSidebar={onShowSidebar}
+            sessionListShortcut={sessionListShortcut}
+            onHome={onHome}
+          />
+        )}
         {session && (
           <header
             className="flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
@@ -2327,8 +2538,11 @@ export default function ReplayView({
       || navigator.platform
       || '')
     : ''
-  const findShortcut = /Mac|iPhone|iPad|iPod/i.test(uaPlatform) ? '⌘F' : 'Ctrl+F'
-  const sidebarShortcut = /Mac|iPhone|iPad|iPod/i.test(uaPlatform) ? '⌘B' : 'Ctrl+B'
+  const isMacPlatform = /Mac|iPhone|iPad|iPod/i.test(uaPlatform)
+  const findShortcut = isMacPlatform ? '⌘F' : 'Ctrl+F'
+  const sidebarShortcut = isMacPlatform ? '⌘B' : 'Ctrl+B'
+  const globalSearchShortcut = isMacPlatform ? '⌘K' : 'Ctrl+K'
+  const paletteShortcut = commandPaletteShortcut(isMacPlatform)
   const tokenExactFull =
     tokenHeader.kind === 'value' ? formatTokenCount(locale, tokenHeader.total, 'full') : ''
   const tokenHeaderText =
@@ -2360,17 +2574,19 @@ export default function ReplayView({
           : 'border-[var(--border-default)] text-[var(--text-secondary)]'
 
   return (
-    <main className="flex-1 flex flex-col min-w-[360px] overflow-hidden relative">
-      <GlobalSearch
-        query={searchQuery}
-        onQueryChange={onSearchQueryChange}
-        onSelect={onSelect}
-        onOpenCodingQuotas={onOpenCodingQuotas}
-        sidebarHidden={sidebarHidden}
-        onShowSidebar={onShowSidebar}
-        sessionListShortcut={sessionListShortcut}
-        onHome={onHome}
-      />
+    <main ref={paneRootRef} className={`flex-1 flex flex-col ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} overflow-hidden relative`}>
+      {!hideGlobalSearch && (
+        <GlobalSearch
+          query={searchQuery}
+          onQueryChange={onSearchQueryChange}
+          onSelect={onSelect}
+          onOpenCodingQuotas={onOpenCodingQuotas}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={onShowSidebar}
+          sessionListShortcut={sessionListShortcut}
+          onHome={onHome}
+        />
+      )}
       {searchTarget && approximateSearchTarget === searchTarget && (
         <p role="status" className="px-3 py-1 text-helper text-[var(--text-muted)]">
           {t('search.exactMatchUnavailable')}
@@ -2838,6 +3054,8 @@ export default function ReplayView({
             <h3 className="text-nav font-semibold text-[var(--text-primary)] mb-3">{t('replay.shortcuts')}</h3>
             <div className="space-y-2 text-helper">
               {[
+                [paletteShortcut, t('replay.shortcutCommandPalette')],
+                [globalSearchShortcut, t('replay.shortcutGlobalSearch')],
                 ['j / ↓', t('replay.shortcutNext')],
                 ['k / ↑', t('replay.shortcutPrevious')],
                 [findShortcut, t('replay.shortcutFind')],
@@ -2915,6 +3133,21 @@ export default function ReplayView({
               </span>
               <button
                 type="button"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('si-open-split-session', {
+                    detail: {
+                      id: childContext.parentId,
+                      agentType: childContext.parentAgentType || session.agent_type,
+                    },
+                  }))
+                }}
+                className="h-6 flex-shrink-0 rounded-md border border-[var(--border-default)] px-2 text-meta text-[var(--text-secondary)] hover:border-[var(--accent-blue)]/50 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--accent-blue)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                data-testid="collaboration-compare-parent"
+              >
+                {t('split.compareWithParent')}
+              </button>
+              <button
+                type="button"
                 onClick={(e) => { if (!openOnModifiedClick(e, childContext.parentAgentType, childContext.parentId)) returnToParentSession() }}
                 onAuxClick={(e) => { openOnModifiedClick(e, childContext.parentAgentType, childContext.parentId) }}
                 className="h-6 flex-shrink-0 rounded-md px-2 text-meta text-[var(--accent-blue)] hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
@@ -2952,126 +3185,126 @@ export default function ReplayView({
               returnToParentActive={Boolean(childContext && sessionId === childContext.childId)}
             />
           )}
-          <div className="relative flex min-w-0 flex-1 overflow-hidden">
-          <div className="relative flex min-w-0 flex-1 overflow-hidden">
-          {viewMode === 'terminal' && searchOpen && (
-            <TerminalSearchBar
-              controlRef={termControlRef}
-              refreshToken={foldVersion}
-              focusToken={searchFocusToken}
-              rightInset={rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth })}
-              onClose={() => setSearchOpen(false)}
-            />
-          )}
-          {viewMode === 'analytics' ? (
-            <Suspense fallback={<AnalyticsSkeleton />}>
-              <AnalyticsView sessionId={session.id} agentType={session.agent_type} isLive={session.is_live} onJumpToTurn={handleJumpToTurn} onJumpToTool={handleJumpToTool} />
-            </Suspense>
-          ) : tsKinds !== null && (
-            <Suspense fallback={<div className="flex-1 bg-[#1a1b26]" />}>
-              <TerminalPanel
-                sessionId={session.id}
-                agentType={session.agent_type}
-                folds={folds}
-                tsKinds={tsKinds}
-                followOutput={followOutput && sessionIsLive}
-                onFollowDisable={() => setFollowOutput(false)}
-                initialScrollLine={restoreScrollLine}
-                initialViewportAnchor={restoreViewportAnchor}
-                onSaveViewportAnchor={handleSaveViewportAnchor}
-                onLoadingChange={setTerminalLoading}
-                onFoldChange={handleFoldChange}
-                onFoldPathActivate={(bufLine, meta) => openFilePopover(bufLine, meta, null)}
-                onContextMenu={handleTerminalContextMenu}
-                onScrollMetrics={handleTerminalScrollMetrics}
-                onColsReady={handleColsReady}
-                controlRef={termControlRef}
-                expectedLines={positionsData?.total_lines}
-                userPositions={userHighlightRanges}
-                onJumpToUserMessage={handlePanelJump}
-              />
-            </Suspense>
-          )}
-          {sessionIsLive && viewMode === 'terminal' && (
-            <button
-              type="button"
-              data-testid="follow-fab"
-              onClick={handleToggleFollow}
-              className={`absolute bottom-3 z-[var(--z-sticky)] h-9 rounded-full border px-3.5 inline-flex items-center gap-1.5 text-nav shadow-md backdrop-blur-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
-                followOutput
-                  ? 'border-[var(--accent-green)]/40 bg-[color-mix(in_srgb,var(--accent-green)_18%,var(--bg-surface))] text-[var(--accent-green)]'
-                  : 'border-[var(--border-default)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-              }`}
-              style={{
-                right: 12 + rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth }),
-              }}
-              title={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
-              aria-pressed={followOutput}
-              aria-label={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
-            >
-              {followOutput && (
-                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />
+          <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+              {viewMode === 'terminal' && searchOpen && (
+                <TerminalSearchBar
+                  controlRef={termControlRef}
+                  refreshToken={foldVersion}
+                  focusToken={searchFocusToken}
+                  rightInset={rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth, navPinned })}
+                  onClose={() => setSearchOpen(false)}
+                />
               )}
-              {t('replay.follow')}
-            </button>
-          )}
-          {viewMode === 'terminal' && showUserPanel && (
-            <UserMessagePanel
-              positions={positionsData}
-              building={positionsBuilding}
-              agentType={session.agent_type}
-              pinned={navPinned}
-              onPinnedChange={setNavPinned}
-              onWidthChange={setNavPanelWidth}
-              onJump={handlePanelJump}
-              savingSnippet={snippetSaving}
-              onSaveAssistantSnippet={(turnIndex, fallbackContent) => {
-                const assistantContent = session.turns.find(turn => turn.turn_index === turnIndex)?.assistant_message || fallbackContent
-                void saveSnippet(assistantContent, 'assistant', turnIndex)
-              }}
-              onClose={() => {
-                setShowUserPanel(false)
-                setNavPinned(false)
-              }}
-            />
-          )}
-          {/* 浮层覆盖在终端右侧:不改变终端布局宽度,开关面板不会触发
-              列数变化 → 整屏重渲染 → minimap 闪烁。 */}
-          {viewMode === 'terminal' && showToolPanel && (
-            <ToolCallPanel
-              positions={positionsData}
-              building={positionsBuilding}
-              pinned={navPinned}
-              onPinnedChange={setNavPinned}
-              onWidthChange={setNavPanelWidth}
-              filterRequest={toolFilterRequest}
-              onJump={handlePanelJump}
-              onClose={() => {
-                setShowToolPanel(false)
-                setNavPinned(false)
-                // 面板生命周期结束,清掉分析页带来的筛选请求,
-                // 避免下次手动打开时又套用旧筛选。
-                setToolFilterRequest(null)
-              }}
-            />
-          )}
-          {viewMode === 'terminal' && showOutlinePanel && (
-            <KeyEventOutlinePanel
-              positions={positionsData}
-              building={positionsBuilding}
-              currentKey={currentOutlineKey}
-              pinned={navPinned}
-              onPinnedChange={setNavPinned}
-              onWidthChange={setNavPanelWidth}
-              onJump={handlePanelJump}
-              onClose={() => {
-                setShowOutlinePanel(false)
-                setNavPinned(false)
-              }}
-            />
-          )}
+              {viewMode === 'analytics' ? (
+                <Suspense fallback={<AnalyticsSkeleton />}>
+                  <AnalyticsView sessionId={session.id} agentType={session.agent_type} isLive={session.is_live} onJumpToTurn={handleJumpToTurn} onJumpToTool={handleJumpToTool} />
+                </Suspense>
+              ) : tsKinds !== null && (
+                <Suspense fallback={<div className="flex-1 bg-[#1a1b26]" />}>
+                  <TerminalPanel
+                    sessionId={session.id}
+                    agentType={session.agent_type}
+                    folds={folds}
+                    tsKinds={tsKinds}
+                    followOutput={followOutput && sessionIsLive}
+                    onFollowDisable={() => setFollowOutput(false)}
+                    initialScrollLine={restoreScrollLine}
+                    initialViewportAnchor={restoreViewportAnchor}
+                    onSaveViewportAnchor={handleSaveViewportAnchor}
+                    onLoadingChange={setTerminalLoading}
+                    onFoldChange={handleFoldChange}
+                    onFoldPathActivate={(bufLine, meta) => openFilePopover(bufLine, meta, null)}
+                    onContextMenu={handleTerminalContextMenu}
+                    onScrollMetrics={handleTerminalScrollMetrics}
+                    onColsReady={handleColsReady}
+                    controlRef={termControlRef}
+                    expectedLines={positionsData?.total_lines}
+                    userPositions={userHighlightRanges}
+                    onJumpToUserMessage={handlePanelJump}
+                  />
+                </Suspense>
+              )}
+              {sessionIsLive && viewMode === 'terminal' && (
+                <button
+                  type="button"
+                  data-testid="follow-fab"
+                  onClick={handleToggleFollow}
+                  className={`absolute bottom-3 z-[var(--z-sticky)] h-9 rounded-full border px-3.5 inline-flex items-center gap-1.5 text-nav shadow-md backdrop-blur-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                    followOutput
+                      ? 'border-[var(--accent-green)]/40 bg-[color-mix(in_srgb,var(--accent-green)_18%,var(--bg-surface))] text-[var(--accent-green)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                  style={{
+                    right: 12 + rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth, navPinned }),
+                  }}
+                  title={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
+                  aria-pressed={followOutput}
+                  aria-label={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
+                >
+                  {followOutput && (
+                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />
+                  )}
+                  {t('replay.follow')}
+                </button>
+              )}
+            </div>
+            {viewMode === 'terminal' && showUserPanel && (
+              <UserMessagePanel
+                positions={positionsData}
+                building={positionsBuilding}
+                agentType={session.agent_type}
+                pinned={navPinned}
+                onPinnedChange={setNavPinned}
+                onWidthChange={setNavPanelWidth}
+                onJump={handlePanelJump}
+                savingSnippet={snippetSaving}
+                onSaveAssistantSnippet={(turnIndex, fallbackContent) => {
+                  const assistantContent = session.turns.find(turn => turn.turn_index === turnIndex)?.assistant_message || fallbackContent
+                  void saveSnippet(assistantContent, 'assistant', turnIndex)
+                }}
+                onClose={() => {
+                  setShowUserPanel(false)
+                  setNavPinned(false)
+                }}
+              />
+            )}
+            {/* 浮层/停靠导航面板:未固定时绝对定位覆盖右侧,固定时作为右侧弹性分栏
+                与左侧终端并排显示,不遮挡终端内容。 */}
+            {viewMode === 'terminal' && showToolPanel && (
+              <ToolCallPanel
+                positions={positionsData}
+                building={positionsBuilding}
+                pinned={navPinned}
+                onPinnedChange={setNavPinned}
+                onWidthChange={setNavPanelWidth}
+                filterRequest={toolFilterRequest}
+                onJump={handlePanelJump}
+                onClose={() => {
+                  setShowToolPanel(false)
+                  setNavPinned(false)
+                  // 面板生命周期结束,清掉分析页带来的筛选请求,
+                  // 避免下次手动打开时又套用旧筛选。
+                  setToolFilterRequest(null)
+                }}
+              />
+            )}
+            {viewMode === 'terminal' && showOutlinePanel && (
+              <KeyEventOutlinePanel
+                positions={positionsData}
+                building={positionsBuilding}
+                currentKey={currentOutlineKey}
+                pinned={navPinned}
+                onPinnedChange={setNavPinned}
+                onWidthChange={setNavPanelWidth}
+                onJump={handlePanelJump}
+                onClose={() => {
+                  setShowOutlinePanel(false)
+                  setNavPinned(false)
+                }}
+              />
+            )}
           </div>
-        </div>
         </div>
         <MiniMap
           turns={turns}
