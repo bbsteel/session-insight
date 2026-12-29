@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
+import { clampContextMenuPosition, type OverlayPosition } from '../overlayPosition'
 import { addBookmark, fetchAgents, fetchResumePlan, fetchSearch, fetchSessions, fetchVersion, removeBookmark, updateBookmarkNote, watchSessionsChanged } from '../api'
 import type { AgentInfo, ResumePlan, SessionSummary } from '../types'
 import { applyBookmarkChange, type BookmarkChange } from '../bookmarkState'
@@ -165,6 +166,8 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   const searchRef = useRef<HTMLInputElement>(null)
   const asideRef = useRef<HTMLElement>(null)
   const listRef = useRef<VirtuosoHandle>(null)
+  const contextMenuRef = useRef<HTMLDivElement>(null)
+  const [contextMenuPos, setContextMenuPos] = useState<OverlayPosition | null>(null)
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)')
@@ -184,12 +187,56 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
     }
   }, [])
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && contextMenu) setContextMenu(null)
+  useLayoutEffect(() => {
+    if (!contextMenu) {
+      setContextMenuPos(null)
+      return
     }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
+    const el = contextMenuRef.current
+    if (!el) return
+    const updateMenuPosition = () => {
+      const rect = el.getBoundingClientRect()
+      const next = clampContextMenuPosition(
+        { x: contextMenu.x, y: contextMenu.y },
+        { width: rect.width, height: rect.height },
+        { innerWidth: window.innerWidth, innerHeight: window.innerHeight },
+      )
+      setContextMenuPos(prev => (
+        prev && Math.abs(prev.left - next.left) < 0.5 && Math.abs(prev.top - next.top) < 0.5
+          ? prev
+          : next
+      ))
+    }
+    updateMenuPosition()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => updateMenuPosition())
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [contextMenu, contextResumePlan])
+
+  useEffect(() => {
+    if (!contextMenu) return
+    const onMouseDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null)
+    }
+    const close = () => setContextMenu(null)
+    document.addEventListener('mousedown', onMouseDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('wheel', close, { capture: true, passive: true })
+    window.addEventListener('resize', close)
+    window.addEventListener('blur', close)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('wheel', close, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('blur', close)
+    }
   }, [contextMenu])
 
   useEffect(() => {
@@ -392,6 +439,11 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
   const openContextMenu = useCallback((e: React.MouseEvent, session: SessionSummary) => {
     e.preventDefault()
     e.stopPropagation()
+    if (e.clientX === 0 && e.clientY === 0 && e.currentTarget instanceof HTMLElement) {
+      const rect = e.currentTarget.getBoundingClientRect()
+      setContextMenu({ x: rect.left + Math.min(24, rect.width / 2), y: rect.bottom, session })
+      return
+    }
     setContextMenu({ x: e.clientX, y: e.clientY, session })
   }, [])
 
@@ -1032,17 +1084,18 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
         />
       )}
 
-      {/* Context Menu — portaled to body so the backdrop covers the full viewport */}
+      {/* Context Menu — portaled to body without a click-swallowing backdrop so outside clicks pass through in one click */}
       {contextMenu && createPortal(
-        <>
           <div
-            className="fixed inset-0 z-[calc(var(--z-toast,50)-1)]"
-            onClick={() => setContextMenu(null)}
-            onContextMenu={(e) => { e.preventDefault(); setContextMenu(null) }}
-          />
-          <div
+            ref={contextMenuRef}
+            role="menu"
+            data-testid="session-context-menu"
+            onContextMenu={e => e.preventDefault()}
             className="fixed z-[var(--z-toast,50)] w-60 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg py-1 text-body"
-            style={{ left: contextMenu.x, top: contextMenu.y }}
+            style={{
+              left: contextMenuPos?.left ?? contextMenu.x,
+              top: contextMenuPos?.top ?? contextMenu.y,
+            }}
           >
             <button
               className="w-full text-left px-3 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors duration-fast"
@@ -1150,8 +1203,7 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
                 </button>
               </>
             )}
-          </div>
-        </>,
+          </div>,
         document.body
       )}
 
