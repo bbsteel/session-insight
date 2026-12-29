@@ -6,6 +6,18 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { fetchRenderANSI, streamRenderANSI } from '../api'
 import { extractPathsAt, pathAtTextOffset } from '../filePathDetection'
 import { getBufferLineFromXtermCoords, getMarkerOffsetForBufferLine, terminalCellColumnToTextOffset, terminalTextRangeToCellRange, type TerminalCellRange, type TerminalTextRange } from '../terminalInteractionGeometry'
+import {
+  TERMINAL_CLICK_DRAG_THRESHOLD_PX,
+  beginTerminalPointerPress,
+  captureTerminalSelectionSnapshot,
+  planStickyBarJump,
+  recordTerminalPointerMove,
+  recordTerminalSelectionMutation,
+  resolveStickyUserBarTargets,
+  shouldSuppressTerminalClick,
+  type StickyJumpAnchorState,
+  type TerminalPointerPressState,
+} from '../terminalClickGuard'
 import type { ScrollMetrics } from '../minimapGeometry'
 import { createFrameBatcher } from '../scrollSync'
 import { TERMINAL_LINE_HEIGHT, resolveMatcherTooltip, type TerminalActivateMeta, type TerminalContextMenuEvent, type TerminalControl, type TerminalLineMatcher, type TerminalSearchOptions, type UserHighlightRange } from '../terminalControl'
@@ -682,82 +694,87 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
     let stickyNextLabelEl: HTMLSpanElement | null = null
     let stickyNextTextEl: HTMLSpanElement | null = null
     let stickyTextEl: HTMLSpanElement | null = null
-    let currentStickyRange: UserHighlightRange | null = null
-    let currentStickyNextKey: string | null = null
-    const nextUserMessage = (range: UserHighlightRange): UserHighlightRange | null => {
-      const ranges = userPositionsRef.current
-      const index = ranges.findIndex(candidate => candidate.key === range.key)
-      return index >= 0 ? ranges[index + 1] ?? null : null
-    }
-    const previousUserMessage = (range: UserHighlightRange): UserHighlightRange | null => {
-      const ranges = userPositionsRef.current
-      const index = ranges.findIndex(candidate => candidate.key === range.key)
-      return index > 0 ? ranges[index - 1] : null
-    }
-    const showStickyUserMsg = (range: UserHighlightRange | null) => {
+    let currentTopUser: UserHighlightRange | null = null
+    let currentNextUser: UserHighlightRange | null = null
+    let stickyJumpState: StickyJumpAnchorState<UserHighlightRange> | null = null
+    const renderStickyBars = (
+      topUser: UserHighlightRange | null,
+      nextUser: UserHighlightRange | null,
+    ) => {
+      currentTopUser = topUser
+      currentNextUser = nextUser
       if (!stickyBarEl) return
-      const nextUser = range && nextUserMessage(range)
-      currentStickyRange = range
-      currentStickyNextKey = nextUser?.key ?? null
-      if (!range) {
-        stickyBarEl.style.display = 'none'
-        if (stickyNextBarEl) stickyNextBarEl.style.display = 'none'
-        return
-      }
-      const previousUser = previousUserMessage(range)
-      const topUser = previousUser ?? range
-      stickyBarEl.style.display = 'flex'
+      stickyBarEl.style.display = topUser ? 'flex' : 'none'
       if (stickyLabelEl) {
-        stickyLabelEl.textContent = `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
+        stickyLabelEl.textContent = topUser
+          ? `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
+          : ''
+      }
+      if (stickyTextEl) {
+        const text = topUser?.text || ''
+        stickyTextEl.textContent = text
+        stickyTextEl.title = text
       }
       if (stickyNextBarEl) {
         stickyNextBarEl.style.display = nextUser ? 'flex' : 'none'
       }
-      if (stickyNextLabelEl && nextUser) {
-        stickyNextLabelEl.textContent = `↓ ${translatorRef.current('terminal.userMessage')}${typeof nextUser.seq === 'number' ? ` #${nextUser.seq}` : ''}`
+      if (stickyNextLabelEl) {
+        stickyNextLabelEl.textContent = nextUser
+          ? `↓ ${translatorRef.current('terminal.userMessage')}${typeof nextUser.seq === 'number' ? ` #${nextUser.seq}` : ''}`
+          : ''
       }
-      if (stickyNextTextEl && nextUser) {
-        const text = nextUser.text || ''
+      if (stickyNextTextEl) {
+        const text = nextUser?.text || ''
         stickyNextTextEl.textContent = text
         stickyNextTextEl.title = text
-      }
-      if (stickyTextEl) {
-        const text = topUser.text || ''
-        stickyTextEl.textContent = text
-        stickyTextEl.title = text
       }
     }
     const updateStickyUserMsg = () => {
       if (disposed || !stickyBarEl) return
       const visibleSticky = computeStickyUserMsg()
-      // jumpToPosition centers the selected prompt, leaving its predecessor
-      // just above the viewport. Keep the selected prompt as the navigation
-      // anchor in that specific layout so another bottom-bar click advances
-      // to the following message instead of reverting to the old one.
-      const next = currentStickyRange && visibleSticky && nextUserMessage(visibleSticky)?.key === currentStickyRange.key
-        ? currentStickyRange
-        : visibleSticky
-      const nextUser = next && nextUserMessage(next)
-      if ((next?.key ?? null) === (currentStickyRange?.key ?? null) && (nextUser?.key ?? null) === currentStickyNextKey) return
-      showStickyUserMsg(next)
+      const resolved = resolveStickyUserBarTargets({
+        ranges: userPositionsRef.current,
+        visibleSticky,
+        viewportY: term.buffer.active.viewportY,
+        jumpState: stickyJumpState,
+      })
+      stickyJumpState = resolved.jumpState
+      if (
+        (resolved.topUser?.key ?? null) === (currentTopUser?.key ?? null)
+        && (resolved.nextUser?.key ?? null) === (currentNextUser?.key ?? null)
+        && (resolved.topUser?.seq ?? null) === (currentTopUser?.seq ?? null)
+        && (resolved.nextUser?.seq ?? null) === (currentNextUser?.seq ?? null)
+        && (resolved.topUser?.text ?? '') === (currentTopUser?.text ?? '')
+        && (resolved.nextUser?.text ?? '') === (currentNextUser?.text ?? '')
+      ) {
+        return
+      }
+      renderStickyBars(resolved.topUser, resolved.nextUser)
+    }
+    let isJumpPending = () => false
+    const executeStickyJump = (target: UserHighlightRange | null) => {
+      if (!target) return
+      const planned = planStickyBarJump(userPositionsRef.current, target)
+      stickyJumpState = planned.jumpState
+      // Update both bars before xterm emits its scroll event so repeated
+      // clicks walk backward/forward cleanly even while settling.
+      renderStickyBars(planned.topUser, planned.nextUser)
+      onJumpToUserMessageRef.current?.(planned.jumpTarget.lineStart, planned.jumpTarget.logicalStart)
+      if (!isJumpPending() && stickyJumpState?.anchor.key === planned.jumpTarget.key && stickyJumpState.viewportY === null) {
+        stickyJumpState = { anchor: planned.jumpTarget, viewportY: term.buffer.active.viewportY }
+      }
     }
     const onStickyClick = () => {
-      const r = currentStickyRange && (previousUserMessage(currentStickyRange) ?? currentStickyRange)
-      if (!r) return
-      showStickyUserMsg(r)
-      onJumpToUserMessageRef.current?.(r.lineStart, r.logicalStart)
+      executeStickyJump(currentTopUser)
     }
     const onStickyNextClick = () => {
-      const r = currentStickyRange && nextUserMessage(currentStickyRange)
-      if (!r) return
-      // Update both bars before xterm emits its asynchronous scroll event, so
-      // repeated clicks keep advancing even while the viewport is settling.
-      showStickyUserMsg(r)
-      onJumpToUserMessageRef.current?.(r.lineStart, r.logicalStart)
+      executeStickyJump(currentNextUser)
     }
     let onStickyKeyDown: (e: KeyboardEvent) => void = () => {}
     let onStickyNextKeyDown: (e: KeyboardEvent) => void = () => {}
 
+    let pointerPressState: TerminalPointerPressState | null = null
+    let onMouseDown: ((e: MouseEvent) => void) | null = null
     let onMouseMove: ((e: MouseEvent) => void) | null = null
     let onMouseLeave: (() => void) | null = null
     let onClick: ((e: MouseEvent) => void) | null = null
@@ -901,17 +918,18 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       container.style.position = 'relative'
 
       tooltipEl = document.createElement('div')
+      tooltipEl.dataset.testid = 'terminal-hover-tooltip'
       tooltipEl.style.cssText = [
         'position:fixed', 'padding:4px 10px',
-        'background:rgba(30,30,46,0.96)', 'color:#cdd6f4',
-        'border:1px solid rgba(124,58,237,0.55)', 'border-radius:4px',
+        'background:var(--bg-surface)', 'color:var(--text-primary)',
+        'border:1px solid var(--border-default)', 'border-radius:4px',
         'font-size:var(--text-nav-size)', 'font-family:system-ui,-apple-system,sans-serif',
-        'pointer-events:none', 'z-index:9999', 'display:none',
+        'pointer-events:none', 'z-index:var(--z-tooltip,9999)', 'display:none',
         // pre-wrap keeps intentional newlines (action + full URL) and allows
         // long http(s) destinations to wrap instead of overflowing the viewport.
         'white-space:pre-wrap', 'word-break:break-all',
         'max-width:min(560px, calc(100vw - 24px))',
-        'box-shadow:0 2px 10px rgba(0,0,0,0.45)',
+        'box-shadow:var(--elev-md)',
         'line-height:1.35',
       ].join(';')
       document.body.appendChild(tooltipEl)
@@ -1173,6 +1191,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       // clamping resolution so the click is never silently dropped. The timer
       // guarantees the fallback fires even when no further buffer scan occurs.
       let pendingJump: { lineStart: number; logicalStart?: number; deadline: number } | null = null
+      isJumpPending = () => pendingJump !== null
       let pendingJumpTimer: ReturnType<typeof setTimeout> | null = null
       const clearPendingJump = () => {
         pendingJump = null
@@ -1196,6 +1215,9 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
         }
         openAtTop = false
         term.scrollToLine(Math.max(0, line - Math.floor(term.rows / 2)))
+        if (stickyJumpState && stickyJumpState.viewportY === null) {
+          stickyJumpState = { anchor: stickyJumpState.anchor, viewportY: term.buffer.active.viewportY }
+        }
         flashLines(line, 1)
         return true
       }
@@ -1745,24 +1767,7 @@ const snapshotTerminal = () => {
           stickyNextBarEl.title = translatorRef.current('terminal.nextUserMessage')
           stickyNextBarEl.setAttribute('aria-label', translatorRef.current('terminal.nextUserMessageLabel'))
         }
-        if (stickyNextLabelEl) {
-          const next = currentStickyRange && nextUserMessage(currentStickyRange)
-          stickyNextLabelEl.textContent = next
-            ? `↓ ${translatorRef.current('terminal.userMessage')}${typeof next.seq === 'number' ? ` #${next.seq}` : ''}`
-            : ''
-        }
-        if (stickyNextTextEl) {
-          const next = currentStickyRange && nextUserMessage(currentStickyRange)
-          const text = next?.text || ''
-          stickyNextTextEl.textContent = text
-          stickyNextTextEl.title = text
-        }
-        if (stickyLabelEl) {
-          const topUser = currentStickyRange && (previousUserMessage(currentStickyRange) ?? currentStickyRange)
-          stickyLabelEl.textContent = topUser
-            ? `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
-            : ''
-        }
+        renderStickyBars(currentTopUser, currentNextUser)
         if (foldView) {
           const anchorOriginal = toOriginalLine(term.buffer.active.viewportY)
           const viewportOffset = toDisplayLine(anchorOriginal) - term.buffer.active.viewportY
@@ -1934,6 +1939,9 @@ const snapshotTerminal = () => {
             let left = clientX + 14
             let top = clientY - rect.height - 10
             if (top < 4) top = clientY + 16
+            if (top + rect.height > window.innerHeight - 4) {
+              top = Math.max(4, window.innerHeight - rect.height - 4)
+            }
             if (left + rect.width > window.innerWidth - 8) {
               left = Math.max(8, window.innerWidth - rect.width - 8)
             }
@@ -1947,7 +1955,27 @@ const snapshotTerminal = () => {
 
       let lastHover: { bl: number; cellColumn: number | null; clientX: number; clientY: number } | null = null
 
+      onMouseDown = (e: MouseEvent) => {
+        if (e.button !== 0) return
+        pointerPressState = beginTerminalPointerPress(
+          e.clientX,
+          e.clientY,
+          captureTerminalSelectionSnapshot(term),
+        )
+      }
+
       onMouseMove = (e: MouseEvent) => {
+        if (pointerPressState) {
+          if ((e.buttons & 1) === 0) {
+            pointerPressState = null
+          } else {
+            const movedPx = recordTerminalPointerMove(pointerPressState, e.clientX, e.clientY)
+            if (movedPx > TERMINAL_CLICK_DRAG_THRESHOLD_PX) {
+              hideHover()
+              return
+            }
+          }
+        }
         if (!interactionMap.size) { hideHover(); return }
         const { bufferLine: bl, cellColumn } = getMousePosition(e)
         if (bl === null) { hideHover(); lastHover = null; return }
@@ -1994,6 +2022,19 @@ const snapshotTerminal = () => {
       onMouseLeave = () => hideHover()
 
       onClick = (e: MouseEvent) => {
+        if (e.button !== 0) return
+        const press = pointerPressState
+        pointerPressState = null
+        if (
+          shouldSuppressTerminalClick({
+            press,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            selectionAfter: captureTerminalSelectionSnapshot(term),
+          })
+        ) {
+          return
+        }
         const { bufferLine: bl, cellColumn, textOffset } = getMousePosition(e)
         if (bl === null) return
         const interaction = resolveInteractionAt(bl, cellColumn)
@@ -2044,6 +2085,7 @@ const snapshotTerminal = () => {
         })
       }
 
+      eventTarget.addEventListener('mousedown', onMouseDown, true)
       eventTarget.addEventListener('mousemove', onMouseMove)
       eventTarget.addEventListener('mouseleave', onMouseLeave)
       eventTarget.addEventListener('click', onClick)
@@ -2834,6 +2876,7 @@ const snapshotTerminal = () => {
       })
 
       disposeOnSelectionChange = term.onSelectionChange(() => {
+        recordTerminalSelectionMutation(pointerPressState)
         // Selecting text is another reported trigger for the white-screen
         // symptom. xterm redraws the viewport glpyhs to overlay selection
         // styling; if the WebGL renderer's glyph atlas is stale or its
@@ -2979,6 +3022,9 @@ const snapshotTerminal = () => {
         clearProgress()
         clearUserHighlights()
         clearHoverDecoration()
+        pointerPressState = null
+        stickyJumpState = null
+        renderStickyBars(null, null)
         interactionMap.clear()
         interactionValidity.clear()
         initialLoadingFinished = false
@@ -3029,6 +3075,7 @@ const snapshotTerminal = () => {
       }
       metricsBatcher?.cancel()
       const eventTarget = container.querySelector<HTMLElement>('.xterm-screen') ?? container
+      if (onMouseDown) eventTarget.removeEventListener('mousedown', onMouseDown, true)
       if (onMouseMove) eventTarget.removeEventListener('mousemove', onMouseMove)
       if (onMouseLeave) eventTarget.removeEventListener('mouseleave', onMouseLeave)
       if (onClick) eventTarget.removeEventListener('click', onClick)
