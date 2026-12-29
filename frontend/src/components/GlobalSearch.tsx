@@ -10,6 +10,7 @@ import { ThemeSwitch } from './ThemeToggle'
 import { PanelLeftOpenIcon } from './icons'
 import { formatRelativeTime, useI18n, type Locale } from '../i18n'
 import { openOnModifiedClick, openSessionInNewTab } from '../sessionLink'
+import { commandPaletteShortcut } from '../commandPaletteModel'
 import { createHoverIntentController, HOVER_INTENT_DELAY_MS, type HoverIntentController } from '../toolbarState'
 
 export interface SidebarControlContextValue {
@@ -243,6 +244,7 @@ export default function GlobalSearch({
   onQueryChange,
   onSelect,
   onOpenCodingQuotas,
+  onOpenCommandPalette,
   sidebarHidden: sidebarHiddenProp,
   onShowSidebar: onShowSidebarProp,
   sessionListShortcut: sessionListShortcutProp,
@@ -252,6 +254,7 @@ export default function GlobalSearch({
   onQueryChange: (query: string) => void
   onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => void
   onOpenCodingQuotas?: () => void
+  onOpenCommandPalette?: () => void
   sidebarHidden?: boolean
   onShowSidebar?: () => void
   sessionListShortcut?: string
@@ -306,6 +309,7 @@ export default function GlobalSearch({
   }, [])
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform)
+  const paletteShortcut = commandPaletteShortcut(isMac)
   const sidebarHidden = sidebarHiddenProp ?? sidebarCtx.sidebarHidden
   const onShowSidebar = onShowSidebarProp ?? sidebarCtx.onShowSidebar
   const sessionListShortcut = sessionListShortcutProp ?? sidebarCtx.sessionListShortcut ?? (isMac ? '⌘B' : 'Ctrl+B')
@@ -719,6 +723,22 @@ export default function GlobalSearch({
         )}
       </div>
       <div className="flex flex-shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenCommandPalette) onOpenCommandPalette()
+            else window.dispatchEvent(new Event('si-open-command-palette'))
+          }}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] px-2 text-meta font-medium text-[var(--text-secondary)] hover:border-[var(--accent-blue)]/50 hover:bg-[var(--accent-blue)]/10 hover:text-[var(--accent-blue)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+          title={t('command.openTitle', { shortcut: paletteShortcut })}
+          aria-label={t('command.openTitle', { shortcut: paletteShortcut })}
+          data-testid="global-command-palette"
+        >
+          <span>{t('command.openButton')}</span>
+          <kbd className="rounded-xs border border-[var(--border-muted)] bg-[var(--bg-surface)] px-1 font-mono text-[10px] text-[var(--text-muted)]">
+            {paletteShortcut}
+          </kbd>
+        </button>
         <button
           type="button"
           onClick={() => { window.location.hash = '/snippets' }}
