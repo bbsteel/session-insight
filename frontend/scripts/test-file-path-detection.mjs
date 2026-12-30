@@ -1,4 +1,4 @@
-import { extractPathAt, extractPathMatches, pathAtColumn, pathAtTextOffset } from '/tmp/session-insight-file-path/filePathDetection.js'
+import { extractFileUrlMatches, extractPathAt, extractPathMatches, pathAtColumn, pathAtTextOffset } from '/tmp/session-insight-file-path/filePathDetection.js'
 
 let failures = 0
 function assertEq(actual, expected, label) {
@@ -64,6 +64,115 @@ const pathStart = writeHeader.indexOf('/home/deck')
 assertEq(pathAtColumn(writeHeader, pathStart + 5), { path: '/home/deck/projects/session-insight/docs/version-roadmap.md', line: null }, 'pathAtColumn hits path token')
 assertEq(pathAtColumn(writeHeader, 2), null, 'pathAtColumn misses tool name → null (fold keeps click)')
 assertEq(pathAtColumn(writeHeader, writeHeader.indexOf('275')), null, 'pathAtColumn misses badge digits → null')
+
+// `file://` links: agents (e.g. Antigravity `agy`) emit Markdown links whose
+// destination is a file URL, and the terminal render keeps that destination
+// visible as `label (file:///…)`. Such rows must offer the open-file
+// affordance, with the whole URL as the clickable token.
+function fileUrlMatch(row, url, path, line) {
+  const start = row.indexOf(url)
+  return { path, line, start, end: start + url.length }
+}
+
+const guardUrl = 'file:///home/deck/projects/session-insight/frontend/src/terminalClickGuard.ts'
+const panelUrl = 'file:///home/deck/projects/session-insight/frontend/src/components/TerminalPanel.tsx'
+const agyRow = `1. 终端划词防误触 (P0.1)：在 terminalClickGuard.ts (${guardUrl}) 与 TerminalPanel.tsx (${panelUrl}) 中区分拖拽选区`
+assertEq(
+  extractPathMatches(agyRow, null),
+  [
+    fileUrlMatch(agyRow, guardUrl, '/home/deck/projects/session-insight/frontend/src/terminalClickGuard.ts', null),
+    fileUrlMatch(agyRow, panelUrl, '/home/deck/projects/session-insight/frontend/src/components/TerminalPanel.tsx', null),
+  ],
+  'file:// links become path matches with the full URL range',
+)
+assertEq(
+  pathAtTextOffset(agyRow, agyRow.indexOf(guardUrl) + 12, null),
+  { path: '/home/deck/projects/session-insight/frontend/src/terminalClickGuard.ts', line: null },
+  'text offset inside a file:// link selects that link',
+)
+{
+  const row = 'see [App.tsx](file:///home/deck/app/frontend/src/App.tsx#L148-L228) for details'
+  const url = 'file:///home/deck/app/frontend/src/App.tsx#L148-L228'
+  assertEq(
+    extractPathMatches(row, null),
+    [fileUrlMatch(row, url, '/home/deck/app/frontend/src/App.tsx', 148)],
+    'file:// link keeps the start line of an #L148-L228 fragment',
+  )
+}
+{
+  const row = 'open file:///home/deck/app/main.go#L42 now'
+  assertEq(
+    extractPathMatches(row, null),
+    [fileUrlMatch(row, 'file:///home/deck/app/main.go#L42', '/home/deck/app/main.go', 42)],
+    'file:// link with a single-line fragment',
+  )
+}
+{
+  const row = 'report at file:///home/deck/app/out/trace%20file.log.'
+  assertEq(
+    extractPathMatches(row, null),
+    [fileUrlMatch(row, 'file:///home/deck/app/out/trace%20file.log', '/home/deck/app/out/trace file.log', null)],
+    'percent-encoded spaces decode and a trailing sentence period is excluded',
+  )
+}
+{
+  const row = 'edit file:///home/deck/app/src/main.go:120 please'
+  assertEq(
+    extractPathMatches(row, null),
+    [fileUrlMatch(row, 'file:///home/deck/app/src/main.go:120', '/home/deck/app/src/main.go', 120)],
+    'file:// link keeps a :line suffix',
+  )
+}
+{
+  const row = 'open file:///C:/Users/foo/main.go now'
+  assertEq(
+    extractPathMatches(row, null),
+    [fileUrlMatch(row, 'file:///C:/Users/foo/main.go', 'C:/Users/foo/main.go', null)],
+    'windows drive file URL drops the leading slash',
+  )
+}
+{
+  const row = 'open file://localhost/home/deck/app/main.go now'
+  assertEq(
+    extractPathMatches(row, null),
+    [fileUrlMatch(row, 'file://localhost/home/deck/app/main.go', '/home/deck/app/main.go', null)],
+    'localhost file URL resolves to the local path',
+  )
+}
+assertEq(
+  extractPathMatches('share file://server/share/foo/bar.go here', null),
+  [],
+  'remote file URL host is not a local file',
+)
+{
+  const row = 'see https://example.com/a/b.ts and file:///home/deck/app/main.go'
+  assertEq(
+    extractPathMatches(row, null),
+    [fileUrlMatch(row, 'file:///home/deck/app/main.go', '/home/deck/app/main.go', null)],
+    'http(s) URLs stay excluded while a file:// link on the same row matches',
+  )
+}
+{
+  const row = 'src/main.go and file:///home/deck/app/main.go'
+  assertEq(
+    extractPathMatches(row, new Set(['go'])),
+    [
+      { path: 'src/main.go', line: null, start: 0, end: 11 },
+      fileUrlMatch(row, 'file:///home/deck/app/main.go', '/home/deck/app/main.go', null),
+    ],
+    'plain tokens and file:// links coexist in text order',
+  )
+}
+assertEq(
+  extractPathMatches('open file:///home/deck/app/notes.png now', new Set(['ts'])),
+  [fileUrlMatch('open file:///home/deck/app/notes.png now', 'file:///home/deck/app/notes.png', '/home/deck/app/notes.png', null)],
+  'explicit file:// link is not filtered by the extension allowlist',
+)
+assertEq(
+  extractFileUrlMatches('no links here'),
+  [],
+  'extractFileUrlMatches returns nothing without file:// tokens',
+)
 
 if (failures > 0) {
   console.error(`${failures} failure(s)`)
