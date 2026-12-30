@@ -192,6 +192,10 @@ type InteractionEntry = {
   textRange: TerminalTextRange | null
   /** null means this match intentionally owns the whole row. */
   cellRange: TerminalCellRange | null
+  /** Text the matcher was given: a soft-wrapped group joined into one line. */
+  scannedText?: string
+  /** Match range inside `scannedText`; spans display rows when the token wraps. */
+  scannedRange?: TerminalTextRange
 }
 type XtermCoreWithMouse = {
   screenElement?: HTMLElement
@@ -1277,34 +1281,86 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
         if (lineMatchers.length === 0) return
         const buf = term.buffer.active
         const matchCounts = new Map<TerminalLineMatcher<unknown>, number>()
-        for (let i = 0; i < buf.length; i++) {
-          const line = buf.getLine(i)
-          if (!line) continue
-          const text = line.translateToString(true)
-          const entries: InteractionEntry[] = []
+        // Scan soft-wrap groups instead of single display rows: a long token
+        // (an agent's `file:///…` link, a deep path) is split across rows by
+        // xterm, and per-row text would truncate it into a token that resolves
+        // to nothing. Group membership comes from xterm's own isWrapped flags
+        // (AGENTS.md: no hand-rolled row math). A ranged match is registered on
+        // every row it touches, with that row's own text/cell range, so hover
+        // and hit-testing stay in xterm's coordinate system.
+        for (let groupStart = 0; groupStart < buf.length; groupStart++) {
+          const startLine = buf.getLine(groupStart)
+          if (!startLine || startLine.isWrapped) continue
+          const groupRows: number[] = [groupStart]
+          const groupTexts: string[] = [startLine.translateToString(true)]
+          for (let row = groupStart + 1; row < buf.length; row++) {
+            const wrappedLine = buf.getLine(row)
+            if (!wrappedLine?.isWrapped) break
+            groupRows.push(row)
+            groupTexts.push(wrappedLine.translateToString(true))
+          }
+          const scannedText = groupTexts.join('')
+          const entriesByRow = new Map<number, InteractionEntry[]>()
+          const pushEntry = (row: number, entry: InteractionEntry) => {
+            const rowEntries = entriesByRow.get(row)
+            if (rowEntries) rowEntries.push(entry)
+            else entriesByRow.set(row, [entry])
+          }
+          let groupOwnedByRowMatcher = false
           for (const matcher of lineMatchers) {
-            let matcherOwnsRow = false
-            for (const matched of matcher.match(text, i)) {
+            if (groupOwnedByRowMatcher) break
+            for (const matched of matcher.match(scannedText, groupStart)) {
               const idx = matchCounts.get(matcher) ?? 0
               matchCounts.set(matcher, idx + 1)
               const textRange = matched.textRange ?? null
-              const cellRange = textRange
-                ? terminalTextRangeToCellRange(line, textRange, text.length, term.cols)
-                : null
-              // A malformed or zero-width ranged match cannot be interacted
-              // with; do not let it shadow another valid matcher on the row.
-              if (textRange && cellRange === null) continue
-              entries.push({ matcher, data: matched.data, matchIndex: idx, textRange, cellRange })
               // A match without a range owns the complete row and preserves
               // the established matcher priority (edit/truncation/fold rows).
               if (textRange === null) {
-                matcherOwnsRow = true
+                pushEntry(groupStart, {
+                  matcher,
+                  data: matched.data,
+                  matchIndex: idx,
+                  textRange: null,
+                  cellRange: null,
+                  scannedText,
+                })
+                groupOwnedByRowMatcher = true
                 break
               }
+              let rowTextStart = 0
+              for (let k = 0; k < groupRows.length; k++) {
+                const rowText = groupTexts[k]
+                const rowTextEnd = rowTextStart + rowText.length
+                const subStart = Math.max(textRange.start, rowTextStart)
+                const subEnd = Math.min(textRange.end, rowTextEnd)
+                if (subEnd > subStart) {
+                  const line = buf.getLine(groupRows[k])
+                  const rowRange = { start: subStart - rowTextStart, end: subEnd - rowTextStart }
+                  const cellRange = line
+                    ? terminalTextRangeToCellRange(line, rowRange, rowText.length, term.cols)
+                    : null
+                  // A malformed or zero-width ranged match cannot be interacted
+                  // with; do not let it shadow another valid matcher on the row.
+                  if (cellRange) {
+                    pushEntry(groupRows[k], {
+                      matcher,
+                      data: matched.data,
+                      matchIndex: idx,
+                      textRange: rowRange,
+                      cellRange,
+                      scannedText,
+                      scannedRange: textRange,
+                    })
+                  }
+                }
+                rowTextStart = rowTextEnd
+              }
             }
-            if (matcherOwnsRow) break
           }
-          if (entries.length > 0) interactionMap.set(i, entries)
+          for (const [row, rowEntries] of entriesByRow) {
+            if (rowEntries.length > 0) interactionMap.set(row, rowEntries)
+          }
+          groupStart += groupRows.length - 1
         }
       }
 
@@ -2058,7 +2114,9 @@ const snapshotTerminal = () => {
           const state = interactionValidity.get(entry)
           if (state === undefined || state === 'pending') {
             hideHover()
-            const text = term.buffer.active.getLine(bl)?.translateToString(true) ?? ''
+            const text = entry.scannedText
+              ?? term.buffer.active.getLine(bl)?.translateToString(true)
+              ?? ''
             void ensureEntryValidation(bl, entry, text)
             return
           }
@@ -2092,12 +2150,17 @@ const snapshotTerminal = () => {
         const interaction = resolveInteractionAt(bl, cellColumn)
         if (!interaction) return
         const { entry } = interaction
-        const lineText = term.buffer.active.getLine(bl)?.translateToString(true) ?? ''
+        // Wrapped matches report the text and range the matcher scanned,
+        // so handlers that re-derive a token from `lineText` see the
+        // complete token instead of one display row of it.
+        const lineText = entry.scannedText
+          ?? term.buffer.active.getLine(bl)?.translateToString(true)
+          ?? ''
         const meta: TerminalActivateMeta = {
           clientX: e.clientX,
           clientY: e.clientY,
           cellColumn,
-          textOffset: entry.textRange?.start ?? textOffset,
+          textOffset: entry.scannedRange?.start ?? entry.textRange?.start ?? textOffset,
           lineText,
           textRange: entry.textRange ?? undefined,
         }
