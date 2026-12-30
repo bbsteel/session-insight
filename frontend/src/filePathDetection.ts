@@ -40,6 +40,117 @@ function parseToken(token: string): PathCandidate {
   return { path: token, line: null }
 }
 
+// `file://` URLs are explicit file references rather than heuristic guesses.
+// Agents that link files as Markdown destinations — Antigravity (`agy`) writes
+// `[App.tsx](file:///home/me/project/frontend/src/App.tsx#L148-L228)` — reach
+// the terminal render as `label (file:///…)` because a terminal cannot attach
+// an href to the label. The plain-token branch above deliberately ignores
+// paths inside URLs, so without a dedicated branch such a row offers no
+// open-file affordance at all.
+const FILE_URL_SCHEME = /file:\/\//gi
+
+// RFC 3986 unreserved + reserved characters that belong in a URL. Brackets,
+// quotes, and angle brackets stay delimiters — terminal prose uses them as
+// wrappers. Parentheses are tracked separately so a_(b) stays intact.
+const ALLOWED_URL_ASCII = /[A-Za-z0-9\-._~:/?#@!$&*+,;=%]/
+const UNICODE_LETTER_OR_NUMBER = /[\p{L}\p{N}]/u
+
+function isAllowedUrlChar(ch: string): boolean {
+  if (ALLOWED_URL_ASCII.test(ch)) return true
+  // IRIs may include letters/numbers outside ASCII (Wikipedia paths, etc.).
+  // Unicode punctuation such as fullwidth （） must stop the match.
+  return ch > '\u007f' && UNICODE_LETTER_OR_NUMBER.test(ch)
+}
+
+interface UrlToken {
+  value: string
+  start: number
+  end: number
+}
+
+/** Every `file://…` token in the text with its exact range. */
+function fileUrlTokens(lineText: string): UrlToken[] {
+  const tokens: UrlToken[] = []
+  FILE_URL_SCHEME.lastIndex = 0
+  for (let schemeMatch = FILE_URL_SCHEME.exec(lineText); schemeMatch; schemeMatch = FILE_URL_SCHEME.exec(lineText)) {
+    const start = schemeMatch.index
+    let end = start + schemeMatch[0].length
+    let parenDepth = 0
+    for (; end < lineText.length; end++) {
+      const ch = lineText[end]
+      if (ch === '(') {
+        parenDepth++
+        continue
+      }
+      if (ch === ')') {
+        if (parenDepth === 0) break
+        parenDepth--
+        continue
+      }
+      if (!isAllowedUrlChar(ch)) break
+    }
+    // Sentence delimiters are commonly attached to a URL in prose.
+    const value = lineText.slice(start, end).replace(/[.,;:]+$/, '')
+    if (value.length > schemeMatch[0].length) {
+      tokens.push({ value, start, end: start + value.length })
+    }
+    FILE_URL_SCHEME.lastIndex = Math.max(end, start + 1)
+  }
+  FILE_URL_SCHEME.lastIndex = 0
+  return tokens
+}
+
+/** 1-based line from a `#L148` / `#L148-L228` fragment, else null. */
+function lineFromFragment(fragment: string): number | null {
+  const m = /^#L(\d+)/i.exec(fragment)
+  return m ? parseInt(m[1], 10) : null
+}
+
+/**
+ * Local file path behind a `file://` URL, or null when the URL is not a local
+ * file reference. Remote hosts (`file://server/share/x`) are rejected: the
+ * resolve-file endpoint can only verify local paths.
+ */
+function fileUrlCandidate(value: string): PathCandidate | null {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'file:') return null
+  if (url.hostname !== '' && url.hostname.toLowerCase() !== 'localhost') return null
+  let decodedPath: string
+  try {
+    decodedPath = decodeURIComponent(url.pathname)
+  } catch {
+    decodedPath = url.pathname
+  }
+  // Windows drive URLs parse as `/C:/dir/file`; drop the leading slash.
+  if (/^\/[A-Za-z]:[\\/]/.test(decodedPath)) decodedPath = decodedPath.slice(1)
+  if (decodedPath === '' || decodedPath === '/') return null
+  const parsed = parseToken(decodedPath)
+  return { path: parsed.path, line: lineFromFragment(url.hash) ?? parsed.line }
+}
+
+/**
+ * Every `file://` URL in the text that names a local file, as path matches.
+ *
+ * The extension allowlist is intentionally not applied: it exists to filter
+ * false positives from heuristic token scanning, while an explicit link is a
+ * deliberate file reference. Existence is still verified server-side before
+ * any open-file affordance appears.
+ */
+export function extractFileUrlMatches(lineText: string): PathMatch[] {
+  const matches: PathMatch[] = []
+  for (const token of fileUrlTokens(lineText)) {
+    const candidate = fileUrlCandidate(token.value)
+    if (!candidate) continue
+    matches.push({ ...candidate, start: token.start, end: token.end })
+  }
+  return matches
+}
+
 // Default "session-relevant file" extensions for the open-file affordance.
 // Entries without a dot double as exact basename matches (makefile, dockerfile).
 export const DEFAULT_FILE_OPEN_EXTS = [
@@ -84,11 +195,18 @@ export function extractPathsAt(lineText: string, textOffset: number | null, exts
   return matches.map(({ path, line }) => ({ path, line }))
 }
 
-/** Returns allowlisted path tokens together with their text ranges. */
+/**
+ * Returns path tokens together with their text ranges: explicit `file://`
+ * links plus allowlisted plain path tokens, in text order. Plain tokens that
+ * overlap a `file://` link are dropped so one reference yields one match.
+ */
 export function extractPathMatches(lineText: string, exts: Set<string> | null): PathMatch[] {
-  const matches: PathMatch[] = []
+  const fileUrlMatches = extractFileUrlMatches(lineText)
+  const matches: PathMatch[] = [...fileUrlMatches]
   PATH_TOKEN.lastIndex = 0
   for (let m = PATH_TOKEN.exec(lineText); m; m = PATH_TOKEN.exec(lineText)) {
+    const tokenEnd = m.index + m[0].length
+    if (fileUrlMatches.some(urlMatch => m.index < urlMatch.end && tokenEnd > urlMatch.start)) continue
     if (isUrlContext(lineText, m.index)) continue
     if (PSEUDO_FS.test(m[0])) continue
     const candidate = parseToken(m[0])
@@ -96,10 +214,10 @@ export function extractPathMatches(lineText: string, exts: Set<string> | null): 
     matches.push({
       ...candidate,
       start: m.index,
-      end: m.index + m[0].length,
+      end: tokenEnd,
     })
   }
-  return matches
+  return matches.sort((first, second) => first.start - second.start)
 }
 
 /**
