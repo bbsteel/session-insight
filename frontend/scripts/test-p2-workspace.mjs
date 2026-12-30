@@ -35,6 +35,7 @@ import {
   SPLIT_RATIO_STORAGE_KEY,
   buildSplitSessionHash,
   clampSplitRatio,
+  computeCompactToolbarLayout,
   computeSplitRatioFromPointer,
   formatSplitParam,
   openSplitPair,
@@ -237,6 +238,41 @@ const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
     promoteSplitToPrimary({ agentType: 'codex', id: 'a1' }, { agentType: 'claude', id: 'b2' }),
     { primary: { agentType: 'claude', id: 'b2' }, split: null },
   )
+
+  // Compact toolbar progressive disclosure for narrow split panes
+  const fullWide = computeCompactToolbarLayout(1180, false)
+  assert.equal(fullWide.showMetaSummaryInline, true)
+  assert.equal(fullWide.showNavPanelsInline, true)
+  assert.equal(fullWide.showAssistantInline, true)
+  assert.equal(fullWide.showResumeInline, true)
+  assert.equal(fullWide.showFindInline, true)
+  assert.equal(fullWide.showViewSwitchInline, true)
+
+  // 50/50 split (~580px): hides wide nav buttons/resume/assistant into overflow menu
+  const splitHalf = computeCompactToolbarLayout(580, true)
+  assert.equal(splitHalf.showViewSwitchInline, true)
+  assert.equal(splitHalf.showFindInline, true)
+  assert.equal(splitHalf.showNavPanelsInline, false)
+  assert.equal(splitHalf.showResumeInline, false)
+  assert.equal(splitHalf.showAssistantInline, false)
+  assert.equal(splitHalf.showMetaSummaryInline, false)
+
+  // Resized 35/65 narrow left pane (~410px): hides Find too, keeps [Terminal|Analytics] + More
+  const splitNarrow = computeCompactToolbarLayout(410, true)
+  assert.equal(splitNarrow.showViewSwitchInline, true)
+  assert.equal(splitNarrow.showFindInline, false)
+  assert.equal(splitNarrow.showNavPanelsInline, false)
+  assert.equal(splitNarrow.allowRecordStatusInline, false)
+
+  // Extreme 25% split (~295px): moves View Switch into overflow menu too
+  const splitUltraNarrow = computeCompactToolbarLayout(295, true)
+  assert.equal(splitUltraNarrow.showViewSwitchInline, false)
+  assert.equal(splitUltraNarrow.showFindInline, false)
+
+  // Initial null width in split mode defaults safely to compact (no 1-frame collision)
+  const splitInitial = computeCompactToolbarLayout(null, true)
+  assert.equal(splitInitial.showNavPanelsInline, false)
+  assert.equal(splitInitial.showResumeInline, false)
 }
 
 // --- 3. sessionLink.ts split route transitions + P2.1 docked inset ---
@@ -365,6 +401,8 @@ const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
   assert.ok(replaySrc.includes('replay.shortcutCommandPalette'))
   assert.ok(replaySrc.includes('replay.shortcutGlobalSearch'))
   assert.ok(replaySrc.includes('navPinned })'))
+  assert.ok(replaySrc.includes('computeCompactToolbarLayout'))
+  assert.ok(replaySrc.includes('flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden'))
 }
 
 console.log('p2-workspace (command palette + split view + docked inset) tests passed')

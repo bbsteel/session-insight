@@ -201,3 +201,48 @@ export function promoteSplitToPrimary(
   if (!split) return { primary, split: null }
   return { primary: split, split: null }
 }
+
+export interface CompactToolbarLayout {
+  showMetaSummaryInline: boolean
+  showTurnCounterInline: boolean
+  showAssistantInline: boolean
+  showCollabInline: boolean
+  showNavPanelsInline: boolean
+  showResumeInline: boolean
+  showFindInline: boolean
+  showViewSwitchInline: boolean
+  allowRecordStatusInline: boolean
+}
+
+/**
+ * Progressive disclosure breakpoints for ReplayView's session-toolbar so left
+ * and right control clusters never overlap or clip even in narrow split panes
+ * (e.g., 25%-75% split at 1280px-1440px). Overflowed controls move into the
+ * `session-toolbar-more` menu.
+ */
+export function computeCompactToolbarLayout(
+  toolbarWidth: number | null,
+  isSplitPane: boolean,
+): CompactToolbarLayout {
+  // Before the first ResizeObserver tick in split mode, assume a compact 560px
+  // pane so there is never an initial-frame collision.
+  const width = toolbarWidth !== null && toolbarWidth > 0
+    ? toolbarWidth
+    : (isSplitPane ? 560 : 1200)
+
+  const showNavPanelsInline = width >= 940
+  const showResumeInline = showNavPanelsInline ? width >= 1040 : width >= 720
+
+  return {
+    showMetaSummaryInline: width >= 1100,
+    showTurnCounterInline: width >= 1060,
+    showCollabInline: width >= 1040,
+    showAssistantInline: width >= 1080,
+    showNavPanelsInline,
+    showResumeInline,
+    showFindInline: width >= 500,
+    showViewSwitchInline: width >= 340,
+    allowRecordStatusInline: width >= 460,
+  }
+}
+
