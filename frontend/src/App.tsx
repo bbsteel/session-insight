@@ -716,16 +716,16 @@ export default function App() {
                     data-testid="split-secondary-pane"
                   >
                     <div
-                      className="flex h-8 flex-shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5"
+                      className="flex h-8 flex-shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-inset)] px-2.5"
                       data-testid="split-pane-header"
                     >
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="shrink-0 rounded-sm border border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 px-1.5 py-0.5 text-meta font-medium text-[var(--accent-blue)]">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                        <span className="shrink-0 whitespace-nowrap rounded-sm border border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 px-1.5 py-0.5 text-meta font-medium text-[var(--accent-blue)]">
                           {t('split.secondaryBadge')}
                         </span>
                         <AgentIcon agentType={splitSession.agentType} size={14} />
                         <span
-                          className="min-w-0 truncate text-helper font-medium text-[var(--text-primary)]"
+                          className="min-w-0 flex-1 truncate text-helper font-medium text-[var(--text-primary)]"
                           title={secondaryLabel}
                           data-testid="split-pane-title"
                         >
@@ -736,18 +736,18 @@ export default function App() {
                         <button
                           type="button"
                           onClick={swapSplitSessions}
-                          className="inline-flex h-6 items-center gap-1 rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                          className="inline-flex h-6 shrink-0 whitespace-nowrap items-center gap-1 rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                           title={t('split.swap')}
                           aria-label={t('split.swap')}
                           data-testid="split-pane-swap"
                         >
                           <span aria-hidden="true">⇄</span>
-                          <span>{t('split.swap')}</span>
+                          {splitRatio <= 0.65 && <span>{t('split.swap')}</span>}
                         </button>
                         <button
                           type="button"
                           onClick={promoteSplitSession}
-                          className="inline-flex h-6 items-center rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                          className="inline-flex h-6 shrink-0 whitespace-nowrap items-center rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                           title={t('split.promote')}
                           aria-label={t('split.promote')}
                           data-testid="split-pane-promote"
@@ -757,7 +757,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={closeSplitSession}
-                          className="flex h-6 w-6 items-center justify-center rounded-sm text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                           title={t('split.close')}
                           aria-label={t('split.close')}
                           data-testid="split-pane-close"

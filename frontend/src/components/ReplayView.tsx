@@ -52,6 +52,7 @@ import { formatDate, formatNumber, useI18n, type Locale } from '../i18n'
 import { openOnModifiedClick, rightNavPanelInset, sessionHref } from '../sessionLink'
 import { copySessionIdToClipboard } from '../copySessionId'
 import { commandPaletteShortcut } from '../commandPaletteModel'
+import { computeCompactToolbarLayout } from '../splitWorkspaceState'
 import { clampContextMenuPosition } from '../overlayPosition'
 import {
   computeToolbarDisclosure,
@@ -551,6 +552,7 @@ export default function ReplayView({
     return () => window.clearTimeout(timer)
   }, [notice])
 
+  const hasReplayTurns = Boolean(session?.turns?.length)
   useEffect(() => {
     const el = toolbarRef.current
     if (!el) return
@@ -559,7 +561,7 @@ export default function ReplayView({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [sessionId, session?.id])
+  }, [sessionId, session?.id, hasReplayTurns, hideGlobalSearch])
 
   useLayoutEffect(() => {
     if (!moreMenuOpen) return
@@ -2356,7 +2358,8 @@ export default function ReplayView({
         )}
         {session && (
           <header
-            className="flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
+            ref={toolbarRef}
+            className="flex-shrink-0 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
             style={{ height: '40px' }}
             data-testid="session-toolbar"
           >
@@ -2563,6 +2566,9 @@ export default function ReplayView({
     viewMode,
     toolbarWidth,
   })
+  const compactToolbar = computeCompactToolbarLayout(toolbarWidth, hideGlobalSearch)
+  const showRecordStatusInline = disclosure.showRecordStatusInline && compactToolbar.allowRecordStatusInline
+  const showGitEvidenceInline = disclosure.showGitEvidenceInline && compactToolbar.showNavPanelsInline
   const sessionTitle = formatSessionToolbarTitle(session)
   const capButtonToneClass =
     capHint.kind === 'unsupported'
@@ -2594,11 +2600,11 @@ export default function ReplayView({
       )}
       <header
         ref={toolbarRef}
-        className="relative flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
+        className="relative flex-shrink-0 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
         style={{ height: '40px', zIndex: 'var(--z-sticky)' }}
         data-testid="session-toolbar"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <button
             type="button"
             onClick={() => {
@@ -2688,8 +2694,10 @@ export default function ReplayView({
               </svg>
             </button>
           )}
-          <ResumeTerminalControl session={session} onNotice={showNotice} />
-          {disclosure.showRecordStatusInline && (
+          {compactToolbar.showResumeInline && (
+            <ResumeTerminalControl session={session} onNotice={showNotice} />
+          )}
+          {showRecordStatusInline && (
             <button
               type="button"
               onClick={() => setRecordPanelOpen(true)}
@@ -2701,7 +2709,7 @@ export default function ReplayView({
               <span className="truncate">{recordStatusLabel(recordPres, t)}</span>
             </button>
           )}
-          {disclosure.showGitEvidenceInline && (
+          {showGitEvidenceInline && (
             <button
               type="button"
               onClick={() => setGitPanelOpen(true)}
@@ -2716,113 +2724,120 @@ export default function ReplayView({
               {t('git.panel.open')}
             </button>
           )}
-          <span className="min-w-0 flex-1 truncate px-1 text-helper text-[var(--text-secondary)]">
-            {viewMode === 'terminal' && terminalLoading ? (
-              <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-blue)]" data-testid="replay-status" data-state="loading">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-blue)]" />{t('replay.statusLoading')}
-              </span>
-            ) : sessionIsLive ? (
-              followOutput ? (
-                <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-green)]" data-testid="replay-status" data-state="following">
-                  <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />{t('replay.statusFollowing')}
+          {compactToolbar.showMetaSummaryInline && (
+            <span className="min-w-0 flex-1 truncate px-1 text-helper text-[var(--text-secondary)]">
+              {viewMode === 'terminal' && terminalLoading ? (
+                <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-blue)]" data-testid="replay-status" data-state="loading">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-blue)]" />{t('replay.statusLoading')}
                 </span>
+              ) : sessionIsLive ? (
+                followOutput ? (
+                  <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-green)]" data-testid="replay-status" data-state="following">
+                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />{t('replay.statusFollowing')}
+                  </span>
+                ) : (
+                  <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-amber)]" data-testid="replay-status" data-state="paused">
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-amber)]" />{t('replay.statusPaused')}
+                  </span>
+                )
               ) : (
-                <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-amber)]" data-testid="replay-status" data-state="paused">
-                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-amber)]" />{t('replay.statusPaused')}
+                <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--text-muted)]" data-testid="replay-status" data-state="ended">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />{t('replay.statusEnded')}
                 </span>
-              )
-            ) : (
-              <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--text-muted)]" data-testid="replay-status" data-state="ended">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />{t('replay.statusEnded')}
-              </span>
-            )}
-            {session.import_info && (
+              )}
+              {session.import_info && (
+                <span
+                  className="mr-1.5 inline-flex items-center gap-1 rounded-sm bg-[color-mix(in_srgb,var(--accent-blue)_15%,transparent)] px-1.5 text-meta font-medium text-[var(--accent-blue)]"
+                  title={t('replay.importedReadOnly')}
+                >
+                  {t('replay.importedFrom', { agent: getAgentLabel(session.import_info.original_agent_type), host: session.import_info.origin_host })}
+                </span>
+              )}
               <span
-                className="mr-1.5 inline-flex items-center gap-1 rounded-sm bg-[color-mix(in_srgb,var(--accent-blue)_15%,transparent)] px-1.5 text-meta font-medium text-[var(--accent-blue)]"
-                title={t('replay.importedReadOnly')}
+                data-testid="session-token-header"
+                title={tokenExactFull ? `${tokenExactFull} ${t('replay.tokens')}` : undefined}
               >
-                {t('replay.importedFrom', { agent: getAgentLabel(session.import_info.original_agent_type), host: session.import_info.origin_host })}
+                {modelName} · {tokenHeaderText} · {formatNumber(locale, session.turn_count)} {t('replay.turns')}
               </span>
-            )}
-            <span
-              data-testid="session-token-header"
-              title={tokenExactFull ? `${tokenExactFull} ${t('replay.tokens')}` : undefined}
-            >
-              {modelName} · {tokenHeaderText} · {formatNumber(locale, session.turn_count)} {t('replay.turns')}
+              {(session.rolled_back_turn_count ?? 0) > 0 && (
+                <span className="text-[var(--warning)]"> · +{formatNumber(locale, session.rolled_back_turn_count ?? 0)} {t('replay.rolledBack')}</span>
+              )}
+              {' · '}{sessionDuration}
+              {session.repository && <span className="text-[var(--text-muted)]"> · {session.repository.split('/').pop()}</span>}
+              {session.branch && <span className="text-[var(--text-muted)]">@{session.branch}</span>}
+              {session.created_at && (
+                <span className="text-[var(--text-muted)] ml-1 text-meta">
+                  {formatDate(locale, session.created_at)}
+                </span>
+              )}
+              {session.todos && session.todos.length > 0 && (
+                <span className="ml-1 text-[var(--accent-green)]">{session.todos.filter(t => t.status === 'done').length}/{session.todos.length} done</span>
+              )}
             </span>
-            {(session.rolled_back_turn_count ?? 0) > 0 && (
-              <span className="text-[var(--warning)]"> · +{formatNumber(locale, session.rolled_back_turn_count ?? 0)} {t('replay.rolledBack')}</span>
-            )}
-            {' · '}{sessionDuration}
-            {session.repository && <span className="text-[var(--text-muted)]"> · {session.repository.split('/').pop()}</span>}
-            {session.branch && <span className="text-[var(--text-muted)]">@{session.branch}</span>}
-            {session.created_at && (
-              <span className="text-[var(--text-muted)] ml-1 text-meta">
-                {formatDate(locale, session.created_at)}
-              </span>
-            )}
-            {session.todos && session.todos.length > 0 && (
-              <span className="ml-1 text-[var(--accent-green)]">{session.todos.filter(t => t.status === 'done').length}/{session.todos.length} done</span>
-            )}
-          </span>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div
-            role="group"
-            aria-label={t('replay.viewMode')}
-            data-testid="view-mode-switch"
-            className="inline-flex h-7 shrink-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] p-0.5"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                startTransition(() => setViewMode('terminal'))
-              }}
-              aria-pressed={viewMode === 'terminal'}
-              data-testid="view-mode-terminal"
-              className={`h-6 rounded-[4px] px-2 text-nav font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
-                viewMode === 'terminal'
-                  ? 'bg-[var(--bg-surface)] text-[var(--accent-blue)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+        <div className="flex shrink-0 items-center gap-1.5 overflow-hidden">
+          {compactToolbar.showViewSwitchInline && (
+            <div
+              role="group"
+              aria-label={t('replay.viewMode')}
+              data-testid="view-mode-switch"
+              className="inline-flex h-7 shrink-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] p-0.5"
             >
-              {t('replay.viewTerminal')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                startTransition(() => setViewMode('analytics'))
-              }}
-              aria-pressed={viewMode === 'analytics'}
-              data-testid="view-mode-analytics"
-              className={`h-6 rounded-[4px] px-2 text-nav font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
-                viewMode === 'analytics'
-                  ? 'bg-[var(--bg-surface)] text-[var(--accent-blue)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {t('replay.analytics')}
-            </button>
-          </div>
-
-          {disclosure.showTerminalControls && (
-            <>
               <button
                 type="button"
-                onClick={toggleTerminalSearch}
-                className={`h-7 rounded-md px-2 inline-flex items-center gap-1 text-nav ${
-                  searchOpen
-                    ? 'text-[var(--accent-blue)] bg-[var(--accent-blue)]/10'
-                    : 'text-[var(--text-secondary)]'
-                } hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-                title={t('replay.findTitle', { shortcut: findShortcut })}
-                aria-pressed={searchOpen}
-                data-testid="session-terminal-find-button"
+                onClick={() => {
+                  startTransition(() => setViewMode('terminal'))
+                }}
+                aria-pressed={viewMode === 'terminal'}
+                data-testid="view-mode-terminal"
+                className={`h-6 whitespace-nowrap rounded-[4px] px-2 text-nav font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                  viewMode === 'terminal'
+                    ? 'bg-[var(--bg-surface)] text-[var(--accent-blue)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
               >
-                <SearchIcon className="h-3.5 w-3.5" />
-                {t('replay.find')}
+                {t('replay.viewTerminal')}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  startTransition(() => setViewMode('analytics'))
+                }}
+                aria-pressed={viewMode === 'analytics'}
+                data-testid="view-mode-analytics"
+                className={`h-6 whitespace-nowrap rounded-[4px] px-2 text-nav font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                  viewMode === 'analytics'
+                    ? 'bg-[var(--bg-surface)] text-[var(--accent-blue)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('replay.analytics')}
+              </button>
+            </div>
+          )}
+
+          {disclosure.showTerminalControls && compactToolbar.showFindInline && (
+            <button
+              type="button"
+              onClick={toggleTerminalSearch}
+              className={`h-7 whitespace-nowrap rounded-md px-2 inline-flex items-center gap-1 text-nav ${
+                searchOpen
+                  ? 'text-[var(--accent-blue)] bg-[var(--accent-blue)]/10'
+                  : 'text-[var(--text-secondary)]'
+              } hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+              title={t('replay.findTitle', { shortcut: findShortcut })}
+              aria-pressed={searchOpen}
+              data-testid="session-terminal-find-button"
+            >
+              <SearchIcon className="h-3.5 w-3.5" />
+              {t('replay.find')}
+            </button>
+          )}
+
+          {disclosure.showTerminalControls && compactToolbar.showNavPanelsInline && (
+            <>
               <span className="text-[var(--border-default)]" aria-hidden="true">|</span>
               <div className="flex items-center gap-1.5" role="group" aria-label={t('replay.navigation')}>
                 <button
@@ -2901,39 +2916,45 @@ export default function ReplayView({
                   {t('replay.outline')}{outlineCount > 0 ? ` ${formatNumber(locale, outlineCount)}` : ''}
                 </button>
               </div>
-              <span
-                ref={visibleRangeLabelRef}
-                data-testid="session-turn-counter"
-                className="flex-shrink-0 text-meta text-[var(--text-muted)]"
-              >
-                {visibleRangeRef.current
-                  ? `Turn ${visibleRangeRef.current.start + 1}-${visibleRangeRef.current.end + 1}/${turns.length}`
-                  : `Turn ?/${session.turn_count}`}
-              </span>
+              {compactToolbar.showTurnCounterInline && (
+                <span
+                  ref={visibleRangeLabelRef}
+                  data-testid="session-turn-counter"
+                  className="flex-shrink-0 text-meta text-[var(--text-muted)]"
+                >
+                  {visibleRangeRef.current
+                    ? `Turn ${visibleRangeRef.current.start + 1}-${visibleRangeRef.current.end + 1}/${turns.length}`
+                    : `Turn ?/${session.turn_count}`}
+                </span>
+              )}
             </>
           )}
 
-          <span className="text-[var(--border-default)]" aria-hidden="true">|</span>
-          <button
-            type="button"
-            onClick={() => setShowAIPanel(true)}
-            className={`h-7 rounded-md px-2 text-nav ${
-              showAIPanel
-                ? 'bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
-                : 'text-[var(--text-secondary)]'
-            } hover:bg-[color-mix(in_srgb,var(--accent-blue)_12%,transparent)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-            title={t('replay.aiPanel')}
-            aria-expanded={showAIPanel}
-            aria-controls="session-assistant-panel"
-          >
-            {t('replay.sessionAssistant')}
-          </button>
-          {collabAvailable && (
+          {compactToolbar.showAssistantInline && (
+            <>
+              <span className="text-[var(--border-default)]" aria-hidden="true">|</span>
+              <button
+                type="button"
+                onClick={() => setShowAIPanel(true)}
+                className={`h-7 whitespace-nowrap rounded-md px-2 text-nav ${
+                  showAIPanel
+                    ? 'bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+                    : 'text-[var(--text-secondary)]'
+                } hover:bg-[color-mix(in_srgb,var(--accent-blue)_12%,transparent)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+                title={t('replay.aiPanel')}
+                aria-expanded={showAIPanel}
+                aria-controls="session-assistant-panel"
+              >
+                {t('replay.sessionAssistant')}
+              </button>
+            </>
+          )}
+          {collabAvailable && compactToolbar.showCollabInline && (
             <button
               type="button"
               ref={collabEntryRef}
               onClick={() => setCollabModePersist(collabMode === 'closed' ? 'expanded' : 'closed')}
-              className={`h-7 rounded-md px-2 text-nav ${
+              className={`h-7 whitespace-nowrap rounded-md px-2 text-nav ${
                 collabDockOpen
                   ? 'bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
                   : 'text-[var(--text-secondary)]'
@@ -2975,9 +2996,145 @@ export default function ReplayView({
           role="menu"
           data-testid="session-toolbar-more-menu"
           style={{ left: moreMenuPos.left, top: moreMenuPos.top }}
-          className="fixed z-[10000] min-w-[190px] rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg"
+          className="fixed z-[10000] min-w-[200px] rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg"
         >
-          {!disclosure.showRecordStatusInline && (
+          {!compactToolbar.showViewSwitchInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-view-mode"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                startTransition(() => setViewMode(v => (v === 'terminal' ? 'analytics' : 'terminal')))
+              }}
+              className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              {viewMode === 'terminal' ? t('replay.analytics') : t('replay.viewTerminal')}
+            </button>
+          )}
+          {disclosure.showTerminalControls && !compactToolbar.showFindInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-find"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                openTerminalSearch()
+              }}
+              className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              <span>{t('replay.find')}</span>
+              <span className="shrink-0 text-meta text-[var(--text-muted)]">{findShortcut}</span>
+            </button>
+          )}
+          {disclosure.showTerminalControls && !compactToolbar.showNavPanelsInline && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-toolbar-more-messages"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setShowUserPanel(v => {
+                    const next = !v
+                    if (next) {
+                      setShowToolPanel(false)
+                      setShowOutlinePanel(false)
+                      setToolFilterRequest(null)
+                    } else {
+                      setNavPinned(false)
+                    }
+                    return next
+                  })
+                }}
+                className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+              >
+                <span>{t('replay.messages')}</span>
+                {interactionCount > 0 && (
+                  <span className="shrink-0 text-meta text-[var(--text-muted)]">{formatNumber(locale, interactionCount)}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-toolbar-more-tools"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setShowToolPanel(v => {
+                    const next = !v
+                    if (next) {
+                      setShowUserPanel(false)
+                      setShowOutlinePanel(false)
+                    } else {
+                      setToolFilterRequest(null)
+                      setNavPinned(false)
+                    }
+                    return next
+                  })
+                }}
+                className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+              >
+                <span>{t('replay.toolCalls')}</span>
+                {toolCallCount > 0 && (
+                  <span className="shrink-0 text-meta text-[var(--text-muted)]">{formatNumber(locale, toolCallCount)}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-toolbar-more-outline"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setShowOutlinePanel(v => {
+                    const next = !v
+                    if (next) {
+                      setShowUserPanel(false)
+                      setShowToolPanel(false)
+                      setToolFilterRequest(null)
+                    } else {
+                      setNavPinned(false)
+                    }
+                    return next
+                  })
+                }}
+                className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+              >
+                <span>{t('replay.outline')}</span>
+                {outlineCount > 0 && (
+                  <span className="shrink-0 text-meta text-[var(--text-muted)]">{formatNumber(locale, outlineCount)}</span>
+                )}
+              </button>
+            </>
+          )}
+          {!compactToolbar.showAssistantInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-ai"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                setShowAIPanel(true)
+              }}
+              className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              {t('replay.sessionAssistant')}
+            </button>
+          )}
+          {collabAvailable && !compactToolbar.showCollabInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-collab"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                setCollabModePersist(collabMode === 'closed' ? 'expanded' : 'closed')
+              }}
+              className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              {t('collaboration.dock.open')}
+            </button>
+          )}
+          {!showRecordStatusInline && (
             <button
               type="button"
               role="menuitem"
@@ -2994,7 +3151,7 @@ export default function ReplayView({
               </span>
             </button>
           )}
-          {!disclosure.showGitEvidenceInline && (
+          {!showGitEvidenceInline && (
             <button
               type="button"
               role="menuitem"
