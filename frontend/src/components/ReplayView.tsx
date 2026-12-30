@@ -52,7 +52,7 @@ import { formatDate, formatNumber, useI18n, type Locale } from '../i18n'
 import { openOnModifiedClick, rightNavPanelInset, sessionHref } from '../sessionLink'
 import { copySessionIdToClipboard } from '../copySessionId'
 import { commandPaletteShortcut } from '../commandPaletteModel'
-import { computeCompactToolbarLayout } from '../splitWorkspaceState'
+import { computeCompactToolbarLayout, paneOwnsShortcutTarget } from '../splitWorkspaceState'
 import { clampContextMenuPosition } from '../overlayPosition'
 import {
   computeToolbarDisclosure,
@@ -167,6 +167,7 @@ interface Props {
   onShowSidebar?: () => void
   sessionListShortcut?: string
   hideGlobalSearch?: boolean
+  isSplitPane?: boolean
   isSecondaryPane?: boolean
   commandActionsRef?: MutableRefObject<ReplayCommandActions | null>
 }
@@ -206,9 +207,11 @@ export default function ReplayView({
   onShowSidebar,
   sessionListShortcut,
   hideGlobalSearch = false,
+  isSplitPane,
   isSecondaryPane = false,
   commandActionsRef,
 }: Props) {
+  const effectiveSplitPane = isSplitPane ?? hideGlobalSearch
   const { locale, t } = useI18n()
   const paneRootRef = useRef<HTMLElement | null>(null)
   const onSessionAgentResolvedRef = useRef(onSessionAgentResolved)
@@ -561,7 +564,7 @@ export default function ReplayView({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [sessionId, session?.id, hasReplayTurns, hideGlobalSearch])
+  }, [sessionId, session?.id, hasReplayTurns, effectiveSplitPane])
 
   useLayoutEffect(() => {
     if (!moreMenuOpen) return
@@ -1314,16 +1317,25 @@ export default function ReplayView({
   useEffect(() => {
     if (viewMode !== 'terminal') setSearchOpen(false)
   }, [viewMode])
+  const eventBelongsToPane = useCallback((rawTarget: EventTarget | null): boolean => {
+    const node =
+      rawTarget instanceof Node && rawTarget !== document && rawTarget !== document.body
+        ? rawTarget
+        : document.activeElement
+    const element = node instanceof Element ? node : node?.parentElement ?? null
+    return paneOwnsShortcutTarget({
+      isSecondaryPane,
+      targetInPane: Boolean(node && paneRootRef.current?.contains(node)),
+      targetInSecondaryPane: Boolean(element?.closest('[data-testid="split-secondary-pane"]')),
+    })
+  }, [isSecondaryPane])
+
   useEffect(() => {
     if (!sessionId) return
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
         const target = e.target
-        if (isSecondaryPane) {
-          if (!(target instanceof Node) || !paneRootRef.current?.contains(target)) return
-        } else if (target instanceof HTMLElement && target.closest('[data-testid="split-secondary-pane"]')) {
-          return
-        }
+        if (!eventBelongsToPane(target)) return
         // Keep Ctrl+F when focus is in the find bar or xterm's helper textarea.
         const inTerminalFind = target instanceof HTMLElement && !!target.closest(
           '[data-testid="terminal-search-bar"], .xterm',
@@ -1340,7 +1352,7 @@ export default function ReplayView({
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [sessionId, openTerminalSearch, isSecondaryPane])
+  }, [sessionId, openTerminalSearch, eventBelongsToPane])
 
   // Ctrl+C / Ctrl+Shift+C / Ctrl+Insert to copy terminal selection.
   // Capture phase: xterm's helper textarea stops keydown propagation before
@@ -1353,6 +1365,15 @@ export default function ReplayView({
         ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'C') ||
         (e.ctrlKey && e.key === 'Insert')
       if (!isCopy) return
+      const target = e.target
+      if (!eventBelongsToPane(target)) return
+      const inEditableInput =
+        target instanceof HTMLElement
+        && !target.classList.contains('xterm-helper-textarea')
+        && (target instanceof HTMLInputElement
+          || target instanceof HTMLTextAreaElement
+          || target.isContentEditable)
+      if (inEditableInput) return
       const selectedText = termControlRef.current?.getSelectionText() ?? ''
       if (selectedText.length === 0) return
       e.preventDefault()
@@ -1360,7 +1381,7 @@ export default function ReplayView({
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [viewMode])
+  }, [viewMode, eventBelongsToPane])
 
   // "Open in editor" target for the clicked row, resolved asynchronously so
   // the item only appears for files that actually exist. Edit header rows use
@@ -2285,7 +2306,7 @@ export default function ReplayView({
   }, [turns.length, positionsData, positionsBuilding, viewMode])
 
   if (!sessionId) return (
-    <main ref={paneRootRef} className={`flex-1 flex flex-col ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
+    <main ref={paneRootRef} className={`flex-1 flex flex-col ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
       {!hideGlobalSearch && (
         <GlobalSearch
           query={searchQuery}
@@ -2309,7 +2330,7 @@ export default function ReplayView({
   )
 
   if (loading && !session) return (
-    <main ref={paneRootRef} className={`flex-1 ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
+    <main ref={paneRootRef} className={`flex-1 ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
       {!hideGlobalSearch && (
         <GlobalSearch
           query={searchQuery}
@@ -2343,7 +2364,7 @@ export default function ReplayView({
       : ''
     const emptySessionTitle = session ? formatSessionToolbarTitle(session) : ''
     return (
-      <main ref={paneRootRef} className={`relative flex-1 ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)] flex flex-col`}>
+      <main ref={paneRootRef} className={`relative flex-1 ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)] flex flex-col`}>
         {!hideGlobalSearch && (
           <GlobalSearch
             query={searchQuery}
@@ -2566,7 +2587,7 @@ export default function ReplayView({
     viewMode,
     toolbarWidth,
   })
-  const compactToolbar = computeCompactToolbarLayout(toolbarWidth, hideGlobalSearch)
+  const compactToolbar = computeCompactToolbarLayout(toolbarWidth, effectiveSplitPane)
   const showRecordStatusInline = disclosure.showRecordStatusInline && compactToolbar.allowRecordStatusInline
   const showGitEvidenceInline = disclosure.showGitEvidenceInline && compactToolbar.showNavPanelsInline
   const sessionTitle = formatSessionToolbarTitle(session)
@@ -2580,7 +2601,7 @@ export default function ReplayView({
           : 'border-[var(--border-default)] text-[var(--text-secondary)]'
 
   return (
-    <main ref={paneRootRef} className={`flex-1 flex flex-col ${hideGlobalSearch ? 'min-w-0' : 'min-w-[360px]'} overflow-hidden relative`}>
+    <main ref={paneRootRef} className={`flex-1 flex flex-col ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} overflow-hidden relative`}>
       {!hideGlobalSearch && (
         <GlobalSearch
           query={searchQuery}

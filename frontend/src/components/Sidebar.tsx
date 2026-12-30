@@ -1778,11 +1778,11 @@ export default function Sidebar({ selectedId, selectedAgentType, focusTarget, on
       )}
 
       {/* Export/import bundle dialog — offers the currently filtered list, or batch-selected sessions.
-          Prefer the focused row when it is in the filter; never pre-select all. */}
+          Pre-check all explicitly chosen batch rows; for ordinary opens prefer only the focused row. */}
       {showExportImport && (
         <ExportImportModal
           sessions={exportSessionsOverride ?? orderedVisibleSessions}
-          preferred={exportSessionsOverride ? (exportSessionsOverride[0] ?? null) : exportPreferred}
+          preferred={exportSessionsOverride ?? exportPreferred}
           onClose={() => {
             setShowExportImport(false)
             setExportSessionsOverride(null)

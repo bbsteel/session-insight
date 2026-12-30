@@ -45,6 +45,27 @@ assert.deepEqual(
   [],
   'empty agent_type is not a valid preferred key',
 )
+assert.deepEqual(
+  initialExportSelection(many, []),
+  [],
+  'empty batch array pre-selects nothing',
+)
+assert.deepEqual(
+  initialExportSelection(many, [
+    { agent_type: 'claude', id: 'a' },
+    { agent_type: 'opencode', id: 'c' },
+    { agent_type: 'claude', id: 'a' },
+    { agent_type: 'claude', id: 'missing' },
+    { agent_type: '', id: 'b' },
+  ]),
+  ['claude:a', 'opencode:c'],
+  'batch preferred array pre-checks every valid offered session without duplicates',
+)
+assert.deepEqual(
+  initialExportSelection(many, many),
+  ['claude:a', 'claude:b', 'opencode:c'],
+  'batch export pre-checks all explicitly selected batch sessions',
+)
 
 // importedBadgeText
 assert.equal(

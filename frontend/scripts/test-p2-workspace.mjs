@@ -39,6 +39,7 @@ import {
   computeSplitRatioFromPointer,
   formatSplitParam,
   openSplitPair,
+  paneOwnsShortcutTarget,
   parseSplitFromQueryString,
   parseSplitParam,
   parseSplitSessionHash,
@@ -273,6 +274,28 @@ const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
   const splitInitial = computeCompactToolbarLayout(null, true)
   assert.equal(splitInitial.showNavPanelsInline, false)
   assert.equal(splitInitial.showResumeInline, false)
+
+  // Pane shortcut ownership (Ctrl+F & Ctrl+C in Split View)
+  assert.equal(
+    paneOwnsShortcutTarget({ isSecondaryPane: false, targetInPane: true, targetInSecondaryPane: false }),
+    true,
+    'primary pane owns shortcuts targeting primary pane',
+  )
+  assert.equal(
+    paneOwnsShortcutTarget({ isSecondaryPane: false, targetInPane: false, targetInSecondaryPane: true }),
+    false,
+    'primary pane yields shortcuts targeting secondary split pane',
+  )
+  assert.equal(
+    paneOwnsShortcutTarget({ isSecondaryPane: true, targetInPane: true, targetInSecondaryPane: true }),
+    true,
+    'secondary pane owns shortcuts targeting inside itself',
+  )
+  assert.equal(
+    paneOwnsShortcutTarget({ isSecondaryPane: true, targetInPane: false, targetInSecondaryPane: false }),
+    false,
+    'secondary pane ignores shortcuts outside itself',
+  )
 }
 
 // --- 3. sessionLink.ts split route transitions + P2.1 docked inset ---
@@ -402,7 +425,15 @@ const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
   assert.ok(replaySrc.includes('replay.shortcutGlobalSearch'))
   assert.ok(replaySrc.includes('navPinned })'))
   assert.ok(replaySrc.includes('computeCompactToolbarLayout'))
+  assert.ok(replaySrc.includes('paneOwnsShortcutTarget'))
   assert.ok(replaySrc.includes('flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden'))
+
+  // Primary ReplayView must remain in a single stable tree position across split open/close
+  assert.equal(
+    (appSrc.match(/commandActionsRef=\{primaryReplayActionsRef\}/g) ?? []).length,
+    1,
+    'primary ReplayView should appear once in a stable tree slot so toggling split never remounts it',
+  )
 }
 
 console.log('p2-workspace (command palette + split view + docked inset) tests passed')

@@ -15,6 +15,7 @@ import {
   formatBundleSummary,
   initialExportSelection,
   sessionSelectionKey,
+  type ExportPreferredInput,
 } from '../importPresentation'
 import { getAgentLabel } from '../sidebarRows'
 import { formatDate, useI18n } from '../i18n'
@@ -26,8 +27,8 @@ const LARGE_SELECTION_WARN = 50
 interface Props {
   /** The sidebar's already-filtered session list. */
   sessions: SessionSummary[]
-  /** Currently focused sidebar session, if any — pre-checked when present in `sessions`. */
-  preferred?: Pick<SessionSummary, 'id' | 'agent_type'> | null
+  /** Focused sidebar session or explicit batch selection to pre-check when present in `sessions`. */
+  preferred?: ExportPreferredInput
   onClose: () => void
 }
 

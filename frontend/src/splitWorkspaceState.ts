@@ -246,3 +246,20 @@ export function computeCompactToolbarLayout(
   }
 }
 
+export interface PaneShortcutOwnershipInput {
+  isSecondaryPane: boolean
+  targetInPane: boolean
+  targetInSecondaryPane: boolean
+}
+
+/**
+ * Determines whether a ReplayView pane owns a document-capture keyboard
+ * shortcut (`Ctrl+F`, `Ctrl+C`, etc.) when Split View may be active:
+ * - Secondary pane handles events targeting inside its own DOM subtree only.
+ * - Primary pane handles events targeting outside `[data-testid="split-secondary-pane"]`.
+ */
+export function paneOwnsShortcutTarget(input: PaneShortcutOwnershipInput): boolean {
+  if (input.isSecondaryPane) return input.targetInPane
+  return !input.targetInSecondaryPane
+}
+
