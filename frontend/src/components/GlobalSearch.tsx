@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { fetchIndexStatus, fetchSearch, fetchSessionSearchMatches, type IndexStatus, type SessionSearchMatch, type SessionSearchPage } from '../api'
 import type { SearchResult } from '../types'
 import AgentIcon from './AgentIcon'
@@ -7,13 +7,27 @@ import SettingsDialog from './SettingsDialog'
 import CodingQuotaPreview from './CodingQuotaPreview'
 import { LanguageSwitch } from './LanguageSwitch'
 import { ThemeSwitch } from './ThemeToggle'
+import { PanelLeftOpenIcon } from './icons'
 import { formatRelativeTime, useI18n, type Locale } from '../i18n'
 import { openOnModifiedClick, openSessionInNewTab } from '../sessionLink'
+import { commandPaletteShortcut } from '../commandPaletteModel'
+import { createHoverIntentController, HOVER_INTENT_DELAY_MS, type HoverIntentController } from '../toolbarState'
 
-function SessionSearchMatches({ result, query, onSelect }: {
+export interface SidebarControlContextValue {
+  sidebarHidden: boolean
+  onShowSidebar?: () => void
+  sessionListShortcut?: string
+}
+
+export const SidebarControlContext = createContext<SidebarControlContextValue>({
+  sidebarHidden: false,
+})
+
+function SessionSearchMatches({ result, query, onSelect, onMouseEnter }: {
   result: SearchResult
   query: string
   onSelect: (match: SessionSearchMatch) => void
+  onMouseEnter?: () => void
 }) {
   const { t } = useI18n()
   const [page, setPage] = useState<SessionSearchPage | null>(null)
@@ -45,6 +59,7 @@ function SessionSearchMatches({ result, query, onSelect }: {
     <aside
       aria-label={t('search.sessionMatches')}
       data-testid="search-session-matches"
+      onMouseEnter={onMouseEnter}
       className="absolute left-full top-full z-[var(--z-dropdown)] mt-1 flex max-h-[400px] w-[min(420px,calc(100cqw-100%-12px))] min-w-0 flex-col overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg"
     >
       <div className="border-b border-[var(--border-muted)] px-3 py-2 text-helper font-medium">
@@ -224,18 +239,40 @@ function QuotaIcon() {
   )
 }
 
-export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCodingQuotas }: {
+export default function GlobalSearch({
+  query,
+  onQueryChange,
+  onSelect,
+  onOpenCodingQuotas,
+  onOpenCommandPalette,
+  sidebarHidden: sidebarHiddenProp,
+  onShowSidebar: onShowSidebarProp,
+  sessionListShortcut: sessionListShortcutProp,
+  onHome,
+}: {
   query: string
   onQueryChange: (query: string) => void
   onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => void
   onOpenCodingQuotas?: () => void
+  onOpenCommandPalette?: () => void
+  sidebarHidden?: boolean
+  onShowSidebar?: () => void
+  sessionListShortcut?: string
+  onHome?: () => void
 }) {
   const { locale, t } = useI18n()
+  const sidebarCtx = useContext(SidebarControlContext)
   const [results, setResults] = useState<SearchResult[]>([])
   const [loading, setLoading] = useState(false)
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null)
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
+  const activeIndexRef = useRef(activeIndex)
+  activeIndexRef.current = activeIndex
+  const hoverIntentRef = useRef<HoverIntentController | null>(null)
+  if (!hoverIntentRef.current) {
+    hoverIntentRef.current = createHoverIntentController(index => setActiveIndex(index), HOVER_INTENT_DELAY_MS)
+  }
   const [history, setHistory] = useState<HistoryEntry[]>([])
   const [historyLimit, setHistoryLimit] = useState(readHistoryLimit)
   const [showSettings, setShowSettings] = useState(false)
@@ -272,9 +309,18 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
   }, [])
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform)
+  const paletteShortcut = commandPaletteShortcut(isMac)
+  const sidebarHidden = sidebarHiddenProp ?? sidebarCtx.sidebarHidden
+  const onShowSidebar = onShowSidebarProp ?? sidebarCtx.onShowSidebar
+  const sessionListShortcut = sessionListShortcutProp ?? sidebarCtx.sessionListShortcut ?? (isMac ? '⌘B' : 'Ctrl+B')
   const isHistoryMode = !query.trim()
   const visibleHistory = sortAndTrim(history, historyLimit)
   const listLength = isHistoryMode ? visibleHistory.length : results.length
+
+  useEffect(() => () => hoverIntentRef.current?.cancel(), [])
+  useEffect(() => {
+    if (!open || isHistoryMode) hoverIntentRef.current?.cancel()
+  }, [open, isHistoryMode])
 
   // Poll indexer progress: fast while running, slow when idle (to catch the next cycle).
   useEffect(() => {
@@ -307,6 +353,7 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
       return
     }
     const controller = new AbortController()
+    hoverIntentRef.current?.cancel()
     setActiveIndex(-1)
     setLoading(true)
     debounceRef.current = setTimeout(() => {
@@ -425,6 +472,7 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
+      hoverIntentRef.current?.cancel()
       setOpen(false)
       inputRef.current?.blur()
       return
@@ -432,10 +480,10 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
     if (!open || listLength === 0) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setActiveIndex(i => Math.min(i + 1, listLength - 1))
+      hoverIntentRef.current?.selectImmediate(Math.min(activeIndexRef.current + 1, listLength - 1))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setActiveIndex(i => Math.max(i - 1, 0))
+      hoverIntentRef.current?.selectImmediate(Math.max(activeIndexRef.current - 1, 0))
     } else if (e.key === 'Enter' && activeIndex >= 0) {
       e.preventDefault()
       if (isHistoryMode) {
@@ -467,7 +515,41 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
       className="relative [container-type:inline-size] flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
       style={{ height: '40px', zIndex: 'calc(var(--z-sticky) + 1)' }}
     >
-      <div ref={containerRef} className="relative w-full max-w-[min(420px,55cqw)]" onMouseLeave={() => { if (!isHistoryMode) setActiveIndex(-1) }}>
+      {sidebarHidden && onShowSidebar && (
+        <div className="flex flex-shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onShowSidebar}
+            className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+            aria-label={t('app.openSessions')}
+            title={t('app.openSessionsTitle', { shortcut: sessionListShortcut })}
+            aria-controls="session-sidebar"
+            aria-expanded={false}
+            data-testid="sidebar-show"
+          >
+            <PanelLeftOpenIcon />
+          </button>
+          {onHome && (
+            <button
+              type="button"
+              onClick={onHome}
+              className="h-7 rounded-md border border-[var(--border-default)] px-2 text-nav font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              title={t('home.overview')}
+              data-testid="overview-button"
+            >
+              {t('home.overview')}
+            </button>
+          )}
+        </div>
+      )}
+      <div
+        ref={containerRef}
+        className="relative w-full max-w-[min(420px,55cqw)]"
+        onMouseLeave={() => {
+          hoverIntentRef.current?.cancel()
+          if (!isHistoryMode) setActiveIndex(-1)
+        }}
+      >
         <input
           ref={inputRef}
           type="search"
@@ -568,7 +650,7 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
                         selectResult(r)
                       }}
                       onAuxClick={(e) => { openOnModifiedClick(e, r.agent_type, r.session_id) }}
-                      onMouseEnter={() => setActiveIndex(i)}
+                      onMouseEnter={() => hoverIntentRef.current?.hoverRow(i, activeIndexRef.current)}
                       className={`w-full border-b border-[var(--border-muted)] px-3 py-2 pr-8 text-left transition-colors duration-fast last:border-b-0 ${
                         i === activeIndex ? 'bg-[var(--accent-blue)]/10' : 'hover:bg-[var(--bg-surface-hover)]'
                       }`}
@@ -636,10 +718,27 @@ export default function GlobalSearch({ query, onQueryChange, onSelect, onOpenCod
             result={previewResult}
             query={query.trim()}
             onSelect={match => selectResult(previewResult, match)}
+            onMouseEnter={() => hoverIntentRef.current?.cancel()}
           />
         )}
       </div>
       <div className="flex flex-shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenCommandPalette) onOpenCommandPalette()
+            else window.dispatchEvent(new Event('si-open-command-palette'))
+          }}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] px-2 text-meta font-medium text-[var(--text-secondary)] hover:border-[var(--accent-blue)]/50 hover:bg-[var(--accent-blue)]/10 hover:text-[var(--accent-blue)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+          title={t('command.openTitle', { shortcut: paletteShortcut })}
+          aria-label={t('command.openTitle', { shortcut: paletteShortcut })}
+          data-testid="global-command-palette"
+        >
+          <span>{t('command.openButton')}</span>
+          <kbd className="rounded-xs border border-[var(--border-muted)] bg-[var(--bg-surface)] px-1 font-mono text-[10px] text-[var(--text-muted)]">
+            {paletteShortcut}
+          </kbd>
+        </button>
         <button
           type="button"
           onClick={() => { window.location.hash = '/snippets' }}

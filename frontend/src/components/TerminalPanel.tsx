@@ -6,6 +6,23 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { fetchRenderANSI, streamRenderANSI } from '../api'
 import { extractPathsAt, pathAtTextOffset } from '../filePathDetection'
 import { getBufferLineFromXtermCoords, getMarkerOffsetForBufferLine, terminalCellColumnToTextOffset, terminalTextRangeToCellRange, type TerminalCellRange, type TerminalTextRange } from '../terminalInteractionGeometry'
+import {
+  TERMINAL_CLICK_DRAG_THRESHOLD_PX,
+  beginTerminalPointerPress,
+  captureTerminalSelectionSnapshot,
+  planStickyBarJump,
+  recordTerminalPointerMove,
+  recordTerminalSelectionMutation,
+  resolveStickyUserBarTargets,
+  shouldSuppressTerminalClick,
+  type StickyJumpAnchorState,
+  type TerminalPointerPressState,
+} from '../terminalClickGuard'
+import {
+  STICKY_NEXT_BAR_RIGHT_CLEARANCE_PX,
+  createTerminalPendingClickCoordinator,
+  shouldShowBottomStickyNextBar,
+} from '../terminalPendingClick'
 import type { ScrollMetrics } from '../minimapGeometry'
 import { createFrameBatcher } from '../scrollSync'
 import { TERMINAL_LINE_HEIGHT, resolveMatcherTooltip, type TerminalActivateMeta, type TerminalContextMenuEvent, type TerminalControl, type TerminalLineMatcher, type TerminalSearchOptions, type UserHighlightRange } from '../terminalControl'
@@ -383,9 +400,15 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
     // Line interaction state
     let lineMatchers: TerminalLineMatcher<unknown>[] = []
     const interactionMap = new Map<number, InteractionEntry[]>()
-    // Per-row async validation results ('pending' while in flight); cleared
-    // on every buffer rescan since row numbers shift across rewrites.
+    // Per-row async validation results ('pending' while in flight) and
+    // deduplicated validation promises; cleared on every buffer rescan or
+    // session switch since row numbers shift across rewrites.
     const interactionValidity = new Map<InteractionEntry, 'pending' | boolean>()
+    const interactionValidationPromises = new Map<InteractionEntry, Promise<boolean>>()
+    const pendingClick = createTerminalPendingClickCoordinator({
+      validityMap: interactionValidity,
+      validationPromises: interactionValidationPromises,
+    })
 
     // Fold state: raw ANSI is kept so collapsed tool-group bodies can be
     // recomposed out of the buffer (xterm has no hide-rows primitive; a fold
@@ -686,82 +709,107 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
     let stickyNextLabelEl: HTMLSpanElement | null = null
     let stickyNextTextEl: HTMLSpanElement | null = null
     let stickyTextEl: HTMLSpanElement | null = null
-    let currentStickyRange: UserHighlightRange | null = null
-    let currentStickyNextKey: string | null = null
-    const nextUserMessage = (range: UserHighlightRange): UserHighlightRange | null => {
-      const ranges = userPositionsRef.current
-      const index = ranges.findIndex(candidate => candidate.key === range.key)
-      return index >= 0 ? ranges[index + 1] ?? null : null
+    let currentTopUser: UserHighlightRange | null = null
+    let currentNextUser: UserHighlightRange | null = null
+    let currentNextBarVisible = false
+    let stickyJumpState: StickyJumpAnchorState<UserHighlightRange> | null = null
+    const getActiveProgressMarkerLine = (): number | null => {
+      if (!progressMarker || progressMarker.isDisposed || progressMarker.line < 0) return null
+      return progressMarker.line
     }
-    const previousUserMessage = (range: UserHighlightRange): UserHighlightRange | null => {
-      const ranges = userPositionsRef.current
-      const index = ranges.findIndex(candidate => candidate.key === range.key)
-      return index > 0 ? ranges[index - 1] : null
+    const computeNextBarVisible = (nextUser: UserHighlightRange | null): boolean => {
+      const buf = term.buffer.active
+      return shouldShowBottomStickyNextBar({
+        hasNextUser: nextUser !== null,
+        viewportY: buf.viewportY,
+        baseY: buf.baseY,
+        rows: term.rows,
+        progressMarkerLine: getActiveProgressMarkerLine(),
+      })
     }
-    const showStickyUserMsg = (range: UserHighlightRange | null) => {
+    const renderStickyBars = (
+      topUser: UserHighlightRange | null,
+      nextUser: UserHighlightRange | null,
+      nextBarVisible = computeNextBarVisible(nextUser),
+    ) => {
+      currentTopUser = topUser
+      currentNextUser = nextUser
+      currentNextBarVisible = nextBarVisible
       if (!stickyBarEl) return
-      const nextUser = range && nextUserMessage(range)
-      currentStickyRange = range
-      currentStickyNextKey = nextUser?.key ?? null
-      if (!range) {
-        stickyBarEl.style.display = 'none'
-        if (stickyNextBarEl) stickyNextBarEl.style.display = 'none'
-        return
-      }
-      const previousUser = previousUserMessage(range)
-      const topUser = previousUser ?? range
-      stickyBarEl.style.display = 'flex'
+      stickyBarEl.style.display = topUser ? 'flex' : 'none'
       if (stickyLabelEl) {
-        stickyLabelEl.textContent = `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
-      }
-      if (stickyNextBarEl) {
-        stickyNextBarEl.style.display = nextUser ? 'flex' : 'none'
-      }
-      if (stickyNextLabelEl && nextUser) {
-        stickyNextLabelEl.textContent = `↓ ${translatorRef.current('terminal.userMessage')}${typeof nextUser.seq === 'number' ? ` #${nextUser.seq}` : ''}`
-      }
-      if (stickyNextTextEl && nextUser) {
-        const text = nextUser.text || ''
-        stickyNextTextEl.textContent = text
-        stickyNextTextEl.title = text
+        stickyLabelEl.textContent = topUser
+          ? `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
+          : ''
       }
       if (stickyTextEl) {
-        const text = topUser.text || ''
+        const text = topUser?.text || ''
         stickyTextEl.textContent = text
         stickyTextEl.title = text
+      }
+      if (stickyNextBarEl) {
+        stickyNextBarEl.style.display = nextBarVisible ? 'flex' : 'none'
+      }
+      if (stickyNextLabelEl) {
+        stickyNextLabelEl.textContent = nextUser
+          ? `↓ ${translatorRef.current('terminal.userMessage')}${typeof nextUser.seq === 'number' ? ` #${nextUser.seq}` : ''}`
+          : ''
+      }
+      if (stickyNextTextEl) {
+        const text = nextUser?.text || ''
+        stickyNextTextEl.textContent = text
+        stickyNextTextEl.title = text
       }
     }
     const updateStickyUserMsg = () => {
       if (disposed || !stickyBarEl) return
       const visibleSticky = computeStickyUserMsg()
-      // jumpToPosition centers the selected prompt, leaving its predecessor
-      // just above the viewport. Keep the selected prompt as the navigation
-      // anchor in that specific layout so another bottom-bar click advances
-      // to the following message instead of reverting to the old one.
-      const next = currentStickyRange && visibleSticky && nextUserMessage(visibleSticky)?.key === currentStickyRange.key
-        ? currentStickyRange
-        : visibleSticky
-      const nextUser = next && nextUserMessage(next)
-      if ((next?.key ?? null) === (currentStickyRange?.key ?? null) && (nextUser?.key ?? null) === currentStickyNextKey) return
-      showStickyUserMsg(next)
+      const resolved = resolveStickyUserBarTargets({
+        ranges: userPositionsRef.current,
+        visibleSticky,
+        viewportY: term.buffer.active.viewportY,
+        jumpState: stickyJumpState,
+      })
+      stickyJumpState = resolved.jumpState
+      const nextBarVisible = computeNextBarVisible(resolved.nextUser)
+      if (
+        (resolved.topUser?.key ?? null) === (currentTopUser?.key ?? null)
+        && (resolved.nextUser?.key ?? null) === (currentNextUser?.key ?? null)
+        && nextBarVisible === currentNextBarVisible
+        && (resolved.topUser?.seq ?? null) === (currentTopUser?.seq ?? null)
+        && (resolved.nextUser?.seq ?? null) === (currentNextUser?.seq ?? null)
+        && (resolved.topUser?.text ?? '') === (currentTopUser?.text ?? '')
+        && (resolved.nextUser?.text ?? '') === (currentNextUser?.text ?? '')
+      ) {
+        return
+      }
+      renderStickyBars(resolved.topUser, resolved.nextUser, nextBarVisible)
+    }
+    let isJumpPending = () => false
+    const executeStickyJump = (target: UserHighlightRange | null) => {
+      if (!target) return
+      const planned = planStickyBarJump(userPositionsRef.current, target)
+      stickyJumpState = planned.jumpState
+      // Update both bars before xterm emits its scroll event so repeated
+      // clicks walk backward/forward cleanly even while settling.
+      renderStickyBars(planned.topUser, planned.nextUser)
+      onJumpToUserMessageRef.current?.(planned.jumpTarget.lineStart, planned.jumpTarget.logicalStart)
+      if (!isJumpPending() && stickyJumpState?.anchor.key === planned.jumpTarget.key && stickyJumpState.viewportY === null) {
+        stickyJumpState = { anchor: planned.jumpTarget, viewportY: term.buffer.active.viewportY }
+      }
+      updateStickyUserMsg()
     }
     const onStickyClick = () => {
-      const r = currentStickyRange && (previousUserMessage(currentStickyRange) ?? currentStickyRange)
-      if (!r) return
-      showStickyUserMsg(r)
-      onJumpToUserMessageRef.current?.(r.lineStart, r.logicalStart)
+      executeStickyJump(currentTopUser)
     }
     const onStickyNextClick = () => {
-      const r = currentStickyRange && nextUserMessage(currentStickyRange)
-      if (!r) return
-      // Update both bars before xterm emits its asynchronous scroll event, so
-      // repeated clicks keep advancing even while the viewport is settling.
-      showStickyUserMsg(r)
-      onJumpToUserMessageRef.current?.(r.lineStart, r.logicalStart)
+      executeStickyJump(currentNextUser)
     }
     let onStickyKeyDown: (e: KeyboardEvent) => void = () => {}
     let onStickyNextKeyDown: (e: KeyboardEvent) => void = () => {}
 
+    let pointerPressState: TerminalPointerPressState | null = null
+    let onMouseDown: ((e: MouseEvent) => void) | null = null
     let onMouseMove: ((e: MouseEvent) => void) | null = null
     let onMouseLeave: (() => void) | null = null
     let onClick: ((e: MouseEvent) => void) | null = null
@@ -905,17 +953,18 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       container.style.position = 'relative'
 
       tooltipEl = document.createElement('div')
+      tooltipEl.dataset.testid = 'terminal-hover-tooltip'
       tooltipEl.style.cssText = [
         'position:fixed', 'padding:4px 10px',
-        'background:rgba(30,30,46,0.96)', 'color:#cdd6f4',
-        'border:1px solid rgba(124,58,237,0.55)', 'border-radius:4px',
+        'background:var(--bg-surface)', 'color:var(--text-primary)',
+        'border:1px solid var(--border-default)', 'border-radius:4px',
         'font-size:var(--text-nav-size)', 'font-family:system-ui,-apple-system,sans-serif',
-        'pointer-events:none', 'z-index:9999', 'display:none',
+        'pointer-events:none', 'z-index:var(--z-tooltip,9999)', 'display:none',
         // pre-wrap keeps intentional newlines (action + full URL) and allows
         // long http(s) destinations to wrap instead of overflowing the viewport.
         'white-space:pre-wrap', 'word-break:break-all',
         'max-width:min(560px, calc(100vw - 24px))',
-        'box-shadow:0 2px 10px rgba(0,0,0,0.45)',
+        'box-shadow:var(--elev-md)',
         'line-height:1.35',
       ].join(';')
       document.body.appendChild(tooltipEl)
@@ -958,13 +1007,17 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       stickyNextBarEl = document.createElement('div')
       stickyNextBarEl.className = 'si-sticky-user-msg si-sticky-next-user-msg'
       stickyNextBarEl.style.cssText = [
-        'position:absolute', 'bottom:0', 'left:0', 'right:0',
+        'position:absolute', 'bottom:0', 'left:0',
+        `max-width:calc(100% - ${STICKY_NEXT_BAR_RIGHT_CLEARANCE_PX}px)`,
+        'box-sizing:border-box',
         'display:none', 'align-items:center', 'gap:10px',
-        'padding:4px 12px', 'z-index:10', 'cursor:pointer',
+        'padding:4px 14px 4px 12px', 'z-index:10', 'cursor:pointer',
         `font-family:${terminalFontFamily}`,
         `font-size:${terminalFontSize}px`, 'line-height:1.4',
         'white-space:nowrap', 'overflow:hidden',
         'border-top:1px solid var(--border-default)',
+        'border-right:1px solid var(--border-default)',
+        'border-top-right-radius:6px',
       ].join(';')
       stickyNextBarEl.title = translatorRef.current('terminal.nextUserMessage')
       stickyNextBarEl.setAttribute('role', 'button')
@@ -985,7 +1038,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       stickyNextBarEl.appendChild(stickyNextLabelEl)
       stickyNextTextEl = document.createElement('span')
       stickyNextTextEl.style.cssText = [
-        'min-width:0', 'max-width:70%', 'overflow:hidden',
+        'min-width:0', 'flex:0 1 auto', 'overflow:hidden',
         'text-overflow:ellipsis', 'white-space:nowrap',
       ].join(';')
       stickyNextBarEl.appendChild(stickyNextTextEl)
@@ -1177,6 +1230,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
       // clamping resolution so the click is never silently dropped. The timer
       // guarantees the fallback fires even when no further buffer scan occurs.
       let pendingJump: { lineStart: number; logicalStart?: number; deadline: number } | null = null
+      isJumpPending = () => pendingJump !== null
       let pendingJumpTimer: ReturnType<typeof setTimeout> | null = null
       const clearPendingJump = () => {
         pendingJump = null
@@ -1200,6 +1254,9 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
         }
         openAtTop = false
         term.scrollToLine(Math.max(0, line - Math.floor(term.rows / 2)))
+        if (stickyJumpState && stickyJumpState.viewportY === null) {
+          stickyJumpState = { anchor: stickyJumpState.anchor, viewportY: term.buffer.active.viewportY }
+        }
         flashLines(line, 1)
         return true
       }
@@ -1220,7 +1277,7 @@ export default function TerminalPanel({ sessionId, agentType, folds, tsKinds = '
         refreshLogicalRows()
         flushPendingJump()
         interactionMap.clear()
-        interactionValidity.clear()
+        pendingClick.clearValidationCache()
         if (lineMatchers.length === 0) return
         const buf = term.buffer.active
         const matchCounts = new Map<TerminalLineMatcher<unknown>, number>()
@@ -1699,6 +1756,7 @@ const snapshotTerminal = () => {
           hardRepaintTimer = null
         }
         if (hasWrittenOnce) snapshotTerminal()
+        pendingClick.invalidatePendingClick()
         clearHoverDecoration()
         // term.reset() below discards the buffer without disposing its
         // markers (xterm BufferSet.reset swaps in a fresh Buffer), leaving
@@ -1801,24 +1859,7 @@ const snapshotTerminal = () => {
           stickyNextBarEl.title = translatorRef.current('terminal.nextUserMessage')
           stickyNextBarEl.setAttribute('aria-label', translatorRef.current('terminal.nextUserMessageLabel'))
         }
-        if (stickyNextLabelEl) {
-          const next = currentStickyRange && nextUserMessage(currentStickyRange)
-          stickyNextLabelEl.textContent = next
-            ? `↓ ${translatorRef.current('terminal.userMessage')}${typeof next.seq === 'number' ? ` #${next.seq}` : ''}`
-            : ''
-        }
-        if (stickyNextTextEl) {
-          const next = currentStickyRange && nextUserMessage(currentStickyRange)
-          const text = next?.text || ''
-          stickyNextTextEl.textContent = text
-          stickyNextTextEl.title = text
-        }
-        if (stickyLabelEl) {
-          const topUser = currentStickyRange && (previousUserMessage(currentStickyRange) ?? currentStickyRange)
-          stickyLabelEl.textContent = topUser
-            ? `↑ ${translatorRef.current('terminal.userMessage')}${typeof topUser.seq === 'number' ? ` #${topUser.seq}` : ''}`
-            : ''
-        }
+        renderStickyBars(currentTopUser, currentNextUser)
         if (foldView) {
           const anchorOriginal = toOriginalLine(term.buffer.active.viewportY)
           const viewportOffset = toDisplayLine(anchorOriginal) - term.buffer.active.viewportY
@@ -1949,11 +1990,13 @@ const snapshotTerminal = () => {
             injectFoldRows()
             injectProgressRow()
             injectUserHighlights()
+            updateStickyUserMsg()
           }
         } else {
           injectFoldRows()
           injectProgressRow()
           injectUserHighlights()
+          updateStickyUserMsg()
         }
       }
 
@@ -1990,6 +2033,9 @@ const snapshotTerminal = () => {
             let left = clientX + 14
             let top = clientY - rect.height - 10
             if (top < 4) top = clientY + 16
+            if (top + rect.height > window.innerHeight - 4) {
+              top = Math.max(4, window.innerHeight - rect.height - 4)
+            }
             if (left + rect.width > window.innerWidth - 8) {
               left = Math.max(8, window.innerWidth - rect.width - 8)
             }
@@ -2003,7 +2049,56 @@ const snapshotTerminal = () => {
 
       let lastHover: { bl: number; cellColumn: number | null; clientX: number; clientY: number } | null = null
 
+      const handleValidationSettled = (bl: number, entry: InteractionEntry, ok: boolean) => {
+        if (disposed) return
+        if (!ok) {
+          const entries = interactionMap.get(bl)
+          if (entries) {
+            const remainingEntries = entries.filter(candidate => candidate !== entry)
+            if (remainingEntries.length > 0) interactionMap.set(bl, remainingEntries)
+            else interactionMap.delete(bl)
+          }
+          return
+        }
+        if (lastHover?.bl === bl) {
+          const currentInteraction = resolveInteractionAt(bl, lastHover.cellColumn)
+          if (currentInteraction?.entry === entry) {
+            showHoverFor(bl, entry, currentInteraction.cellRange, lastHover.clientX, lastHover.clientY)
+          }
+        }
+      }
+
+      const ensureEntryValidation = (bl: number, entry: InteractionEntry, lineText: string): Promise<boolean> => {
+        const validate = entry.matcher.validate
+        if (!validate) return Promise.resolve(true)
+        return pendingClick.ensureValidation(
+          entry,
+          () => validate(lineText, entry.data),
+          ok => handleValidationSettled(bl, entry, ok),
+        )
+      }
+
+      onMouseDown = (e: MouseEvent) => {
+        if (e.button !== 0) return
+        pointerPressState = beginTerminalPointerPress(
+          e.clientX,
+          e.clientY,
+          captureTerminalSelectionSnapshot(term),
+        )
+      }
+
       onMouseMove = (e: MouseEvent) => {
+        if (pointerPressState) {
+          if ((e.buttons & 1) === 0) {
+            pointerPressState = null
+          } else {
+            const movedPx = recordTerminalPointerMove(pointerPressState, e.clientX, e.clientY)
+            if (movedPx > TERMINAL_CLICK_DRAG_THRESHOLD_PX) {
+              hideHover()
+              return
+            }
+          }
+        }
         if (!interactionMap.size) { hideHover(); return }
         const { bufferLine: bl, cellColumn } = getMousePosition(e)
         if (bl === null) { hideHover(); lastHover = null; return }
@@ -2017,31 +2112,12 @@ const snapshotTerminal = () => {
         // while the check resolves, so completion re-shows from lastHover.
         if (entry.matcher.validate) {
           const state = interactionValidity.get(entry)
-          if (state === undefined) {
-            interactionValidity.set(entry, 'pending')
+          if (state === undefined || state === 'pending') {
             hideHover()
             const text = entry.scannedText
               ?? term.buffer.active.getLine(bl)?.translateToString(true)
               ?? ''
-            entry.matcher.validate(text, entry.data).then(ok => {
-              if (disposed || interactionValidity.get(entry) !== 'pending') return
-              interactionValidity.set(entry, ok)
-              if (!ok) {
-                const entries = interactionMap.get(bl)
-                if (entries) {
-                  const remainingEntries = entries.filter(candidate => candidate !== entry)
-                  if (remainingEntries.length > 0) interactionMap.set(bl, remainingEntries)
-                  else interactionMap.delete(bl)
-                }
-                return
-              }
-              if (lastHover?.bl === bl) {
-                const currentInteraction = resolveInteractionAt(bl, lastHover.cellColumn)
-                if (currentInteraction?.entry === entry) {
-                  showHoverFor(bl, entry, currentInteraction.cellRange, lastHover.clientX, lastHover.clientY)
-                }
-              }
-            })
+            void ensureEntryValidation(bl, entry, text)
             return
           }
           if (state !== true) { hideHover(); return }
@@ -2049,36 +2125,70 @@ const snapshotTerminal = () => {
         showHoverFor(bl, entry, cellRange, e.clientX, e.clientY)
       }
 
-      onMouseLeave = () => hideHover()
+      onMouseLeave = () => {
+        lastHover = null
+        hideHover()
+      }
 
       onClick = (e: MouseEvent) => {
+        if (e.button !== 0) return
+        pendingClick.invalidatePendingClick()
+        const press = pointerPressState
+        pointerPressState = null
+        if (
+          shouldSuppressTerminalClick({
+            press,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            selectionAfter: captureTerminalSelectionSnapshot(term),
+          })
+        ) {
+          return
+        }
         const { bufferLine: bl, cellColumn, textOffset } = getMousePosition(e)
         if (bl === null) return
         const interaction = resolveInteractionAt(bl, cellColumn)
-        if (interaction) {
-          const { entry } = interaction
-          // Validated matchers only activate after their check confirmed.
-          if (entry.matcher.validate && interactionValidity.get(entry) !== true) return
-          e.preventDefault()
-          e.stopPropagation()
-          entry.matcher.onActivate(bl, entry.data, entry.matchIndex, {
-            clientX: e.clientX,
-            clientY: e.clientY,
-            cellColumn,
-            // Wrapped matches report the text and range the matcher scanned,
-            // so handlers that re-derive a token from `lineText` see the
-            // complete token instead of one display row of it.
-            textOffset: entry.scannedRange?.start ?? entry.textRange?.start ?? textOffset,
-            lineText: entry.scannedText
-              ?? term.buffer.active.getLine(bl)?.translateToString(true)
-              ?? '',
-            textRange: entry.textRange ?? undefined,
-          })
+        if (!interaction) return
+        const { entry } = interaction
+        // Wrapped matches report the text and range the matcher scanned,
+        // so handlers that re-derive a token from `lineText` see the
+        // complete token instead of one display row of it.
+        const lineText = entry.scannedText
+          ?? term.buffer.active.getLine(bl)?.translateToString(true)
+          ?? ''
+        const meta: TerminalActivateMeta = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          cellColumn,
+          textOffset: entry.scannedRange?.start ?? entry.textRange?.start ?? textOffset,
+          lineText,
+          textRange: entry.textRange ?? undefined,
         }
+        if (entry.matcher.validate) {
+          const state = interactionValidity.get(entry)
+          if (state === false) return
+          if (state === undefined || state === 'pending') {
+            const validate = entry.matcher.validate
+            void pendingClick.activateAfterValidation({
+              entry,
+              validate: () => validate(lineText, entry.data),
+              onSettled: ok => handleValidationSettled(bl, entry, ok),
+              onActivate: () => {
+                if (disposed) return
+                entry.matcher.onActivate(bl, entry.data, entry.matchIndex, meta)
+              },
+            })
+            return
+          }
+        }
+        e.preventDefault()
+        e.stopPropagation()
+        entry.matcher.onActivate(bl, entry.data, entry.matchIndex, meta)
       }
 
       onCtxMenu = (e: MouseEvent) => {
         e.preventDefault()
+        pendingClick.invalidatePendingClick()
         const { bufferLine: bl, cellColumn, textOffset: rowTextOffset } = getMousePosition(e)
         // Cell and text offsets come from the same xterm MouseService call.
         // Join soft-wrapped rows so right-click on a long path (write header)
@@ -2107,6 +2217,7 @@ const snapshotTerminal = () => {
         })
       }
 
+      eventTarget.addEventListener('mousedown', onMouseDown, true)
       eventTarget.addEventListener('mousemove', onMouseMove)
       eventTarget.addEventListener('mouseleave', onMouseLeave)
       eventTarget.addEventListener('click', onClick)
@@ -2195,6 +2306,7 @@ const snapshotTerminal = () => {
             foldView = null
             let streamedLineEstimate = 0
             growScrollback(expectedLinesRef.current)
+            pendingClick.clearValidationCache()
             term.reset()
             await writeChunk('\x1b[3J')
             const ansi = await streamRenderANSI(activeSessionId, cols, tsKinds, async chunk => {
@@ -2878,6 +2990,7 @@ const snapshotTerminal = () => {
           // During rewrite/grace, pull back to the top if something nudged us.
           term.scrollToLine(0)
         }
+        pendingClick.invalidatePendingClick()
         clearHoverDecoration()
         if (tooltipEl) tooltipEl.style.display = 'none'
         if (xtermScreen) xtermScreen.style.cursor = ''
@@ -2897,6 +3010,7 @@ const snapshotTerminal = () => {
       })
 
       disposeOnSelectionChange = term.onSelectionChange(() => {
+        recordTerminalSelectionMutation(pointerPressState)
         // Selecting text is another reported trigger for the white-screen
         // symptom. xterm redraws the viewport glpyhs to overlay selection
         // styling; if the WebGL renderer's glyph atlas is stale or its
@@ -2937,6 +3051,7 @@ const snapshotTerminal = () => {
         lastObservedWidth = er?.width ?? lastObservedWidth
         fitAddon.fit()
         queueMetrics()
+        updateStickyUserMsg()
         const newCols = term.cols
         if (er && (er.width === 0 || er.height === 0)) dbg('resize-zero-detected', { colsAfterFit: term.cols, rowsAfterFit: term.rows })
         if (newCols !== currentCols) {
@@ -3042,8 +3157,11 @@ const snapshotTerminal = () => {
         clearProgress()
         clearUserHighlights()
         clearHoverDecoration()
+        pointerPressState = null
+        stickyJumpState = null
+        renderStickyBars(null, null)
         interactionMap.clear()
-        interactionValidity.clear()
+        pendingClick.clearValidationCache()
         initialLoadingFinished = false
         onLoadingChangeRef.current?.(true)
         pendingInitialAnchor = followOutputRef.current ? null : initialViewportAnchorRef.current
@@ -3067,6 +3185,7 @@ const snapshotTerminal = () => {
 
     return () => {
       disposed = true
+      pendingClick.dispose()
       // Hand the final reading position to the next mount: remountAnchorRef
       // covers effect re-runs (font family/size change, same component
       // instance); the parent callback covers full unmounts (analytics
@@ -3092,6 +3211,7 @@ const snapshotTerminal = () => {
       }
       metricsBatcher?.cancel()
       const eventTarget = container.querySelector<HTMLElement>('.xterm-screen') ?? container
+      if (onMouseDown) eventTarget.removeEventListener('mousedown', onMouseDown, true)
       if (onMouseMove) eventTarget.removeEventListener('mousemove', onMouseMove)
       if (onMouseLeave) eventTarget.removeEventListener('mouseleave', onMouseLeave)
       if (onClick) eventTarget.removeEventListener('click', onClick)

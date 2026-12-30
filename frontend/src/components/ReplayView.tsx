@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useState, useRef, useMemo, startTransition } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, useRef, useMemo, startTransition, type MutableRefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { addBookmark, APIError, createSnippet, fetchAgents, fetchCollaborationDetail, fetchCollaborationSummaries, fetchLiveRevision, fetchPositions, fetchSession, fetchSessionEdits, fetchSettings, openFile, removeBookmark, resolveFile, updateBookmarkNote, watchSessionsChanged, type BackingSessionSummary, type CollaborationDetailResponse, type SessionSearchMatch } from '../api'
 import { DEFAULT_FILE_OPEN_EXTS, extractPathMatches, extractPathsAt, parseExtList, type PathMatch } from '../filePathDetection'
 import { extractTerminalUrlMatches, type TerminalUrlMatch } from '../terminalUrlDetection'
@@ -48,9 +49,24 @@ import {
   type TokenDisplayMode,
 } from '../tokenDisplayPrefs'
 import { formatDate, formatNumber, useI18n, type Locale } from '../i18n'
-import { openOnModifiedClick } from '../sessionLink'
+import { openOnModifiedClick, rightNavPanelInset, sessionHref } from '../sessionLink'
+import { copySessionIdToClipboard } from '../copySessionId'
+import { commandPaletteShortcut } from '../commandPaletteModel'
+import { computeCompactToolbarLayout, paneOwnsShortcutTarget } from '../splitWorkspaceState'
+import { clampContextMenuPosition } from '../overlayPosition'
+import {
+  computeToolbarDisclosure,
+  copyShortcutLabel,
+  formatSessionToolbarTitle,
+  shouldAutoDismissNotice,
+  TERMINAL_MENU_SECTION_KEYS,
+  TOAST_AUTO_DISMISS_MS,
+  type ToolbarNotice,
+  type ToolbarNoticeKind,
+} from '../toolbarState'
 import ResumeTerminalControl from './ResumeTerminalControl'
-import { SearchIcon } from './icons'
+import StarIcon from './StarIcon'
+import { CloseIcon, SearchIcon } from './icons'
 
 const AnalyticsView = lazy(() => import('./AnalyticsView'))
 const TerminalPanel = lazy(() => import('./TerminalPanel'))
@@ -109,6 +125,29 @@ function writeCollabDockPrefs(mode: CollabDockMode, height: number, autoFit: boo
 // ping surfacing one replaces the graph instead of showing it forever.
 const COLLAB_TERMINAL_CODES = new Set(['session_not_found', 'collaboration_not_indexed', 'collaboration_unsupported'])
 
+export interface ReplayCommandActions {
+  switchToTerminal: () => void
+  switchToAnalytics: () => void
+  findInSession: () => void
+  toggleMessagesPanel: () => void
+  toggleToolsPanel: () => void
+  toggleOutlinePanel: () => void
+  togglePinRightPanel: () => void
+  toggleAIPanel: () => void
+  openGitEvidence: () => void
+  openRecordStatus: () => void
+  collapseAllFolds: () => void
+  expandAllFolds: () => void
+  toggleBookmark: () => void
+  jumpToTop: () => void
+  jumpToBottom: () => void
+  nextTurn: () => void
+  previousTurn: () => void
+  copySessionId: () => void
+  copySessionLink: () => void
+  exportSession: () => void
+}
+
 interface Props {
   searchQuery: string
   onSearchQueryChange: (query: string) => void
@@ -117,11 +156,20 @@ interface Props {
   // Root ancestor of a subagent session opened from global search: drives the
   // same back-to-parent breadcrumb as dock navigation.
   searchRootRef?: { sessionId: string; childAgentType: string; root: { id: string; agentType: string; name: string } } | null
-  onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string) => void
+  onSelect?: (id: string, agentType?: string, focusSidebar?: boolean, searchQuery?: string, rootRef?: { id: string; agentType: string; name: string }, match?: SessionSearchMatch) => void
+  onSessionAgentResolved?: (id: string, agentType: string) => void
+  onSessionMetaChange?: (meta: { id: string; agentType: string; title: string } | null) => void
   onHome?: () => void
   onOpenCodingQuotas?: () => void
   bookmarkChange?: BookmarkChange | null
   onBookmarkChange?: (change: BookmarkChange) => void
+  sidebarHidden?: boolean
+  onShowSidebar?: () => void
+  sessionListShortcut?: string
+  hideGlobalSearch?: boolean
+  isSplitPane?: boolean
+  isSecondaryPane?: boolean
+  commandActionsRef?: MutableRefObject<ReplayCommandActions | null>
 }
 
 function fmtTokens(
@@ -142,23 +190,34 @@ function formatDuration(ms: number): string {
   return `${totalSeconds}s`
 }
 
-function OverviewButton({ onHome }: { onHome?: () => void }) {
-  const { t } = useI18n()
-  if (!onHome) return null
-  return (
-    <button
-      type="button"
-      onClick={onHome}
-      data-testid="overview-button"
-      className="h-7 shrink-0 rounded-md border border-[var(--border-default)] px-2 text-nav text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-    >
-      {t('home.overview')}
-    </button>
-  )
-}
-
-export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange, searchTarget, searchRootRef, onSelect, onHome, onOpenCodingQuotas, bookmarkChange, onBookmarkChange }: Props) {
+export default function ReplayView({
+  sessionId,
+  searchQuery,
+  onSearchQueryChange,
+  searchTarget,
+  searchRootRef,
+  onSelect,
+  onSessionAgentResolved,
+  onSessionMetaChange,
+  onHome,
+  onOpenCodingQuotas,
+  bookmarkChange,
+  onBookmarkChange,
+  sidebarHidden,
+  onShowSidebar,
+  sessionListShortcut,
+  hideGlobalSearch = false,
+  isSplitPane,
+  isSecondaryPane = false,
+  commandActionsRef,
+}: Props) {
+  const effectiveSplitPane = isSplitPane ?? hideGlobalSearch
   const { locale, t } = useI18n()
+  const paneRootRef = useRef<HTMLElement | null>(null)
+  const onSessionAgentResolvedRef = useRef(onSessionAgentResolved)
+  onSessionAgentResolvedRef.current = onSessionAgentResolved
+  const onSessionMetaChangeRef = useRef(onSessionMetaChange)
+  onSessionMetaChangeRef.current = onSessionMetaChange
   const [session, setSession] = useState<SessionDetail | null>(null)
   const [capPanelOpen, setCapPanelOpen] = useState(false)
   const [recordPanelOpen, setRecordPanelOpen] = useState(false)
@@ -340,24 +399,25 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   }, [sessionId])
   const returnToParentSession = useCallback(() => {
     setChildContext(ctx => {
-      if (ctx) onSelect?.(ctx.parentId, ctx.parentAgentType)
+      if (ctx) onSelect?.(ctx.parentId, ctx.parentAgentType || session?.agent_type)
       return null
     })
-  }, [onSelect])
+  }, [onSelect, session?.agent_type])
   const openBackingSession = useCallback(
     (id: string, agentType: string, _label: string) => {
       if (!sessionId || !session || id === sessionId) return
+      const resolvedAgent = agentType || session.agent_type
       // While a child is open the dock lists the parent's sub-sessions, so a
       // sibling switch keeps the same root/parent context.
       if (viewingChildSession && childContext) {
         setChildContext({
           childId: id,
-          childAgentType: agentType,
+          childAgentType: resolvedAgent,
           parentId: childContext.parentId,
           parentAgentType: childContext.parentAgentType,
           parentLabel: childContext.parentLabel,
         })
-        onSelect?.(id, agentType)
+        onSelect?.(id, resolvedAgent)
         return
       }
       if (collabDisplayStatus.kind === 'ready' && collabDisplayStatus.detail.root_session_id === sessionId) {
@@ -369,12 +429,12 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       }
       setChildContext({
         childId: id,
-        childAgentType: agentType,
+        childAgentType: resolvedAgent,
         parentId: sessionId,
         parentAgentType: session.agent_type,
         parentLabel: session.name || sessionId,
       })
-      onSelect?.(id, agentType)
+      onSelect?.(id, resolvedAgent)
     },
     [sessionId, session, onSelect, viewingChildSession, childContext, collabDisplayStatus],
   )
@@ -467,15 +527,91 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   // 避免渲染与 positions 用了不同的 ts 导致行号错位。
   const [tsKinds, setTsKinds] = useState<string | null>(null)
   const [bookmarkBusy, setBookmarkBusy] = useState(false)
-  const [bookmarkError, setBookmarkError] = useState<string | null>(null)
   const [noteEditorOpen, setNoteEditorOpen] = useState(false)
   const [snippetSaving, setSnippetSaving] = useState(false)
-  const [snippetNotice, setSnippetNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<ToolbarNotice | null>(null)
+  const noticeIdRef = useRef(0)
+  const showNotice = useCallback((kind: ToolbarNoticeKind, message: string) => {
+    if (!message) return
+    setNotice({ id: ++noticeIdRef.current, kind, message })
+  }, [])
+  const toolbarRef = useRef<HTMLElement | null>(null)
+  const [toolbarWidth, setToolbarWidth] = useState<number | null>(null)
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null)
+  const moreMenuRef = useRef<HTMLDivElement | null>(null)
+  const [moreMenuPos, setMoreMenuPos] = useState({ left: 0, top: 0 })
+
+  useEffect(() => {
+    setNotice(null)
+    setMoreMenuOpen(false)
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!notice || !shouldAutoDismissNotice(notice.kind)) return
+    const timer = window.setTimeout(() => {
+      setNotice(curr => (curr?.id === notice.id ? null : curr))
+    }, TOAST_AUTO_DISMISS_MS)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  const hasReplayTurns = Boolean(session?.turns?.length)
+  useEffect(() => {
+    const el = toolbarRef.current
+    if (!el) return
+    const measure = () => setToolbarWidth(el.clientWidth)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [sessionId, session?.id, hasReplayTurns, effectiveSplitPane])
+
+  useLayoutEffect(() => {
+    if (!moreMenuOpen) return
+    const btn = moreButtonRef.current
+    const menu = moreMenuRef.current
+    if (!btn || !menu) return
+    const btnRect = btn.getBoundingClientRect()
+    const menuRect = menu.getBoundingClientRect()
+    setMoreMenuPos(clampContextMenuPosition(
+      { x: btnRect.right - menuRect.width, y: btnRect.bottom + 4 },
+      { width: menuRect.width, height: menuRect.height },
+      { innerWidth: window.innerWidth, innerHeight: window.innerHeight },
+    ))
+  }, [moreMenuOpen, toolbarWidth])
+
+  useEffect(() => {
+    if (!moreMenuOpen) return
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node
+      if (!moreButtonRef.current?.contains(target) && !moreMenuRef.current?.contains(target)) {
+        setMoreMenuOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setMoreMenuOpen(false)
+      moreButtonRef.current?.focus()
+    }
+    const close = () => setMoreMenuOpen(false)
+    document.addEventListener('mousedown', onMouseDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [moreMenuOpen])
+
   const termControlRef = useRef<TerminalControl | null>(null)
   const saveSnippet = useCallback(async (content: string, sourceKind: 'selection' | 'assistant', turnIndex?: number) => {
     if (!session || snippetSaving || !content.trim()) return
     setSnippetSaving(true)
-    setSnippetNotice(null)
     try {
       await createSnippet({
         content,
@@ -486,13 +622,13 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         source_kind: sourceKind,
         ...(turnIndex === undefined ? {} : { turn_index: turnIndex }),
       })
-      setSnippetNotice('snippets.saved')
+      showNotice('success', t('snippets.saved'))
     } catch {
-      setSnippetNotice('snippets.saveFailed')
+      showNotice('error', t('snippets.saveFailed'))
     } finally {
       setSnippetSaving(false)
     }
-  }, [session, snippetSaving])
+  }, [session, showNotice, snippetSaving, t])
   const handleToggleFollow = useCallback(() => {
     setFollowOutput(currentlyFollowing => {
       const shouldFollow = !currentlyFollowing
@@ -741,7 +877,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     if (!session || bookmarkBusy) return
     const nextBookmarked = !session.bookmarked
     setBookmarkBusy(true)
-    setBookmarkError(null)
     try {
       if (nextBookmarked) await addBookmark(session)
       else await removeBookmark(session)
@@ -759,12 +894,13 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         bookmarked: nextBookmarked,
         bookmarkNote: nextBookmarked ? (session.bookmark_note ?? '') : undefined,
       })
+      showNotice('success', t(nextBookmarked ? 'replay.bookmarked' : 'replay.bookmarkRemoved'))
     } catch {
-      setBookmarkError(nextBookmarked ? 'replay.addBookmarkFailed' : 'replay.removeBookmarkFailed')
+      showNotice('error', t(nextBookmarked ? 'replay.addBookmarkFailed' : 'replay.removeBookmarkFailed'))
     } finally {
       setBookmarkBusy(false)
     }
-  }, [bookmarkBusy, onBookmarkChange, session])
+  }, [bookmarkBusy, onBookmarkChange, session, showNotice, t])
 
   // Live tail: poll the stat-level revision every few seconds; on change,
   // apply the new render incrementally (append when possible) and bump
@@ -1181,11 +1317,25 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   useEffect(() => {
     if (viewMode !== 'terminal') setSearchOpen(false)
   }, [viewMode])
+  const eventBelongsToPane = useCallback((rawTarget: EventTarget | null): boolean => {
+    const node =
+      rawTarget instanceof Node && rawTarget !== document && rawTarget !== document.body
+        ? rawTarget
+        : document.activeElement
+    const element = node instanceof Element ? node : node?.parentElement ?? null
+    return paneOwnsShortcutTarget({
+      isSecondaryPane,
+      targetInPane: Boolean(node && paneRootRef.current?.contains(node)),
+      targetInSecondaryPane: Boolean(element?.closest('[data-testid="split-secondary-pane"]')),
+    })
+  }, [isSecondaryPane])
+
   useEffect(() => {
     if (!sessionId) return
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
         const target = e.target
+        if (!eventBelongsToPane(target)) return
         // Keep Ctrl+F when focus is in the find bar or xterm's helper textarea.
         const inTerminalFind = target instanceof HTMLElement && !!target.closest(
           '[data-testid="terminal-search-bar"], .xterm',
@@ -1202,7 +1352,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [sessionId, openTerminalSearch])
+  }, [sessionId, openTerminalSearch, eventBelongsToPane])
 
   // Ctrl+C / Ctrl+Shift+C / Ctrl+Insert to copy terminal selection.
   // Capture phase: xterm's helper textarea stops keydown propagation before
@@ -1215,6 +1365,15 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'C') ||
         (e.ctrlKey && e.key === 'Insert')
       if (!isCopy) return
+      const target = e.target
+      if (!eventBelongsToPane(target)) return
+      const inEditableInput =
+        target instanceof HTMLElement
+        && !target.classList.contains('xterm-helper-textarea')
+        && (target instanceof HTMLInputElement
+          || target instanceof HTMLTextAreaElement
+          || target.isContentEditable)
+      if (inEditableInput) return
       const selectedText = termControlRef.current?.getSelectionText() ?? ''
       if (selectedText.length === 0) return
       e.preventDefault()
@@ -1222,14 +1381,13 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [viewMode])
+  }, [viewMode, eventBelongsToPane])
 
   // "Open in editor" target for the clicked row, resolved asynchronously so
   // the item only appears for files that actually exist. Edit header rows use
   // the exact file from the edits API (plus a best-effort line via content
   // search); other rows go through path-token heuristics on the row text.
   const [fileTarget, setFileTarget] = useState<{ path: string; label: string; line: number | null; search?: string } | null>(null)
-  const [openFileError, setOpenFileError] = useState<string | null>(null)
   useEffect(() => {
     setFileTarget(null)
     if (!ctxMenu) return
@@ -1308,6 +1466,14 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     const sessionCwd = session?.cwd ?? ''
 
+    const uaPlatform = typeof navigator !== 'undefined'
+      ? ((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
+        || navigator.userAgent
+        || navigator.platform
+        || '')
+      : ''
+    const copyShortcut = copyShortcutLabel(/Mac|iPhone|iPad|iPod/i.test(uaPlatform))
+
     // File actions shared by the left-click popover and the full menu.
     const openWithEditor = () => {
       if (!fileTarget) return
@@ -1316,8 +1482,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         line: fileTarget.line ?? undefined,
         search: fileTarget.search,
       }).catch(err => {
-        setOpenFileError(err instanceof Error ? err.message : t('replay.openFileFailed'))
-        setTimeout(() => setOpenFileError(null), 5000)
+        showNotice('error', err instanceof Error ? err.message : t('replay.openFileFailed'))
       })
       setCtxMenu(null)
     }
@@ -1364,7 +1529,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
           }]
         : []
       return [{
-        title: t('replay.fileSection'),
+        title: t(TERMINAL_MENU_SECTION_KEYS.file),
         items: [...foldItems, ...fileItems()],
         emptyText: t('replay.noFile'),
       }]
@@ -1372,21 +1537,30 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
 
     const sections: TerminalMenuSection[] = [
       {
-        title: 'Common',
+        title: t(TERMINAL_MENU_SECTION_KEYS.file),
+        items: fileItems(),
+        emptyText: t('replay.noFile'),
+      },
+      {
+        title: t(TERMINAL_MENU_SECTION_KEYS.navigation),
         items: [
-          // Always visible; greyed out when the row has no openable file.
-          ...fileItems(),
           { label: t('replay.previousUser'), onClick: () => { jump(-1, 'user'); setCtxMenu(null) } },
           { label: t('replay.nextUser'), onClick: () => { jump(1, 'user'); setCtxMenu(null) } },
-          { label: t('replay.previousTurn'), onClick: () => { jump(-1, 'turn'); setCtxMenu(null) } },
-          { label: t('replay.nextTurn'), onClick: () => { jump(1, 'turn'); setCtxMenu(null) } },
+          { label: t('replay.previousTurn'), shortcut: 'k', onClick: () => { jump(-1, 'turn'); setCtxMenu(null) } },
+          { label: t('replay.nextTurn'), shortcut: 'j', onClick: () => { jump(1, 'turn'); setCtxMenu(null) } },
           { label: t('replay.toTop'), onClick: () => { termControlRef.current?.scrollToLine(0); setCtxMenu(null) } },
           { label: t('replay.toBottom'), onClick: scrollToBottom },
           ...(sessionIsLive
-            ? [{ label: followOutput ? t('replay.disableFollow') : t('replay.followOutput'), onClick: toggleFollow }]
+            ? [{ label: followOutput ? t('replay.stopFollow') : t('replay.followOutput'), onClick: toggleFollow }]
             : []),
+        ],
+      },
+      {
+        title: t(TERMINAL_MENU_SECTION_KEYS.selection),
+        items: [
           {
             label: t('replay.copySelection'),
+            shortcut: copyShortcut,
             disabled: selectedText.length === 0,
             onClick: () => copyText(selectedText),
           },
@@ -1408,6 +1582,11 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
                 },
               }]
             : []),
+        ],
+      },
+      {
+        title: t(TERMINAL_MENU_SECTION_KEYS.session),
+        items: [
           { label: t('replay.copySessionId'), onClick: () => copyText(session?.id ?? '') },
           {
             label: t('replay.copyCwd'),
@@ -1446,7 +1625,6 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               }]
             : []),
         ],
-        emptyText: t('replay.noActions'),
       },
     ]
     if (!ctxMenu || folds.length === 0) return sections
@@ -1462,9 +1640,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       termControlRef.current?.setFoldsCollapsed(keys, collapse, ctxMenu.originalRow)
       setCtxMenu(null)
     }
-    const agent = session?.agent_type ?? 'agent'
     sections.push({
-      title: agent.charAt(0).toUpperCase() + agent.slice(1),
+      title: t(TERMINAL_MENU_SECTION_KEYS.folding),
       items: [
         {
           label: t('replay.collapseAll'),
@@ -1489,7 +1666,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       ],
     })
     return sections
-  }, [bookmarkBusy, ctxMenu, fileTarget, folds, followOutput, handleToggleFollow, jump, positionsData, saveSnippet, session, sessionIsLive, snippetSaving, t, toggleBookmark])
+  }, [bookmarkBusy, ctxMenu, fileTarget, folds, followOutput, handleToggleFollow, jump, positionsData, saveSnippet, session, sessionIsLive, showNotice, snippetSaving, t, toggleBookmark])
 
   // Positions remapped into the current (post-fold) buffer rows for the
   // minimap and scroll math. Identity while nothing is collapsed.
@@ -1535,12 +1712,13 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         bookmarked: true,
         bookmarkNote: note,
       })
+      showNotice('success', t(note.trim() ? 'bookmark.noteSaved' : 'bookmark.noteCleared'))
     } catch {
       const key = 'bookmark.noteSaveFailed'
-      setBookmarkError(key)
+      showNotice('error', t(key))
       throw new Error(t(key))
     }
-  }, [onBookmarkChange, session, t])
+  }, [onBookmarkChange, session, showNotice, t])
 
   // Wire scrollToIndexRef and scrollToTopRef to the terminal control.
   // When analytics is shown the terminal is unmounted so these become no-ops.
@@ -1832,6 +2010,12 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   useEffect(() => {
     if (!sessionId || !session?.turns?.length) return
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isSecondaryPane) {
+        const target = e.target
+        if (!(target instanceof Node) || !paneRootRef.current?.contains(target)) return
+      } else if (e.target instanceof HTMLElement && e.target.closest('[data-testid="split-secondary-pane"]')) {
+        return
+      }
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -1845,7 +2029,165 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [jump, session?.turns?.length, sessionId, childContext, returnToParentSession])
+  }, [jump, session?.turns?.length, sessionId, childContext, returnToParentSession, isSecondaryPane])
+
+  useEffect(() => {
+    if (!session || session.id !== sessionId) {
+      onSessionMetaChangeRef.current?.(null)
+      return
+    }
+    onSessionMetaChangeRef.current?.({
+      id: session.id,
+      agentType: session.agent_type,
+      title: formatSessionToolbarTitle(session),
+    })
+  }, [session, sessionId])
+
+  useEffect(() => {
+    if (!commandActionsRef) return
+    if (!sessionId || !session) {
+      commandActionsRef.current = null
+      return
+    }
+    commandActionsRef.current = {
+      switchToTerminal: () => {
+        startTransition(() => setViewMode('terminal'))
+      },
+      switchToAnalytics: () => {
+        startTransition(() => setViewMode('analytics'))
+      },
+      findInSession: () => {
+        openTerminalSearch()
+      },
+      toggleMessagesPanel: () => {
+        setViewMode('terminal')
+        setShowUserPanel(v => {
+          const next = !v
+          if (next) {
+            setShowToolPanel(false)
+            setShowOutlinePanel(false)
+            setToolFilterRequest(null)
+          } else {
+            setNavPinned(false)
+          }
+          return next
+        })
+      },
+      toggleToolsPanel: () => {
+        setViewMode('terminal')
+        setShowToolPanel(v => {
+          const next = !v
+          if (next) {
+            setShowUserPanel(false)
+            setShowOutlinePanel(false)
+          } else {
+            setToolFilterRequest(null)
+            setNavPinned(false)
+          }
+          return next
+        })
+      },
+      toggleOutlinePanel: () => {
+        setViewMode('terminal')
+        setShowOutlinePanel(v => {
+          const next = !v
+          if (next) {
+            setShowUserPanel(false)
+            setShowToolPanel(false)
+            setToolFilterRequest(null)
+          } else {
+            setNavPinned(false)
+          }
+          return next
+        })
+      },
+      togglePinRightPanel: () => {
+        setViewMode('terminal')
+        if (showUserPanel || showToolPanel || showOutlinePanel) {
+          setNavPinned(p => !p)
+        } else {
+          setShowUserPanel(true)
+          setShowToolPanel(false)
+          setShowOutlinePanel(false)
+          setNavPinned(true)
+        }
+      },
+      toggleAIPanel: () => {
+        setShowAIPanel(v => !v)
+      },
+      openGitEvidence: () => {
+        setGitPanelOpen(true)
+      },
+      openRecordStatus: () => {
+        setRecordPanelOpen(true)
+      },
+      collapseAllFolds: () => {
+        setViewMode('terminal')
+        if (folds.length > 0) {
+          termControlRef.current?.setFoldsCollapsed(folds.map(f => f.key), true, null)
+        }
+      },
+      expandAllFolds: () => {
+        setViewMode('terminal')
+        if (folds.length > 0) {
+          termControlRef.current?.setFoldsCollapsed(folds.map(f => f.key), false, null)
+        }
+      },
+      toggleBookmark: () => {
+        void toggleBookmark()
+      },
+      jumpToTop: () => {
+        setViewMode('terminal')
+        termControlRef.current?.scrollToLine(0)
+      },
+      jumpToBottom: () => {
+        setViewMode('terminal')
+        const ctrl = termControlRef.current
+        if (!ctrl) return
+        const metrics = ctrl.getMetrics()
+        ctrl.scrollToLine(Math.floor(metrics.scrollHeight / TERMINAL_LINE_HEIGHT))
+      },
+      nextTurn: () => {
+        setViewMode('terminal')
+        jump(1, 'turn')
+      },
+      previousTurn: () => {
+        setViewMode('terminal')
+        jump(-1, 'turn')
+      },
+      copySessionId: () => {
+        void copySessionIdToClipboard(session).then(ok => {
+          showNotice(ok ? 'success' : 'error', t(ok ? 'command.sessionIdCopied' : 'command.copyFailed'))
+        })
+      },
+      copySessionLink: () => {
+        const href = sessionHref(session.agent_type, session.id)
+        void navigator.clipboard.writeText(href).then(
+          () => showNotice('success', t('command.sessionLinkCopied')),
+          () => showNotice('error', t('command.copyFailed')),
+        )
+      },
+      exportSession: () => {
+        window.location.href = `/api/sessions/${encodeURIComponent(session.id)}/export`
+      },
+    }
+    return () => {
+      commandActionsRef.current = null
+    }
+  }, [
+    commandActionsRef,
+    folds,
+    jump,
+    openTerminalSearch,
+    session,
+    sessionId,
+    showNotice,
+    showOutlinePanel,
+    showToolPanel,
+    showUserPanel,
+    t,
+    toggleBookmark,
+  ])
 
   useEffect(() => {
     if (!sessionId) { setSession(null); setEdits([]); return }
@@ -1854,6 +2196,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     fetchSession(sessionId)
       .then(data => {
         if (cancelled) return
+        if (data.agent_type) onSessionAgentResolvedRef.current?.(data.id, data.agent_type)
         if (sessionDetailRef.current?.id === sessionId) {
           setSession(data)
           return
@@ -1963,8 +2306,19 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   }, [turns.length, positionsData, positionsBuilding, viewMode])
 
   if (!sessionId) return (
-    <main className="flex-1 flex flex-col min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+    <main ref={paneRootRef} className={`flex-1 flex flex-col ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
+      {!hideGlobalSearch && (
+        <GlobalSearch
+          query={searchQuery}
+          onQueryChange={onSearchQueryChange}
+          onSelect={onSelect}
+          onOpenCodingQuotas={onOpenCodingQuotas}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={onShowSidebar}
+          sessionListShortcut={sessionListShortcut}
+          onHome={onHome}
+        />
+      )}
       <div className="flex-1 flex items-center justify-center">
         <div className="text-center px-6">
           <div className="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--bg-inset)] text-nav text-[var(--text-muted)]">SI</div>
@@ -1976,8 +2330,19 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
   )
 
   if (loading && !session) return (
-    <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)]">
-      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+    <main ref={paneRootRef} className={`flex-1 ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)]`}>
+      {!hideGlobalSearch && (
+        <GlobalSearch
+          query={searchQuery}
+          onQueryChange={onSearchQueryChange}
+          onSelect={onSelect}
+          onOpenCodingQuotas={onOpenCodingQuotas}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={onShowSidebar}
+          sessionListShortcut={sessionListShortcut}
+          onHome={onHome}
+        />
+      )}
       <div className="p-4 space-y-3">{Array.from({ length: 3 }).map((_, i) => (
         <div key={i} className="rounded-lg border border-[var(--border-muted)] bg-[var(--bg-surface)] p-3">
           <div className="h-5 w-44 bg-[var(--bg-surface-hover)] rounded-sm animate-pulse" />
@@ -1997,12 +2362,28 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
     const emptyAgentTitle = session
       ? (agentsCatalog.find(a => a.type === session.agent_type)?.display_name || session.agent_type || 'agent')
       : ''
+    const emptySessionTitle = session ? formatSessionToolbarTitle(session) : ''
     return (
-      <main className="flex-1 min-w-[360px] bg-[var(--bg-surface)] flex flex-col">
-        <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+      <main ref={paneRootRef} className={`relative flex-1 ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} bg-[var(--bg-surface)] flex flex-col`}>
+        {!hideGlobalSearch && (
+          <GlobalSearch
+            query={searchQuery}
+            onQueryChange={onSearchQueryChange}
+            onSelect={onSelect}
+            onOpenCodingQuotas={onOpenCodingQuotas}
+            sidebarHidden={sidebarHidden}
+            onShowSidebar={onShowSidebar}
+            sessionListShortcut={sessionListShortcut}
+            onHome={onHome}
+          />
+        )}
         {session && (
-          <header className="flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3" style={{ height: '40px' }}>
-            <OverviewButton onHome={onHome} />
+          <header
+            ref={toolbarRef}
+            className="flex-shrink-0 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
+            style={{ height: '40px' }}
+            data-testid="session-toolbar"
+          >
             <button
               type="button"
               onClick={() => {
@@ -2011,7 +2392,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
                   void fetchAgents().then(setAgentsCatalog).catch(() => setAgentsCatalog([]))
                 }
               }}
-              className="h-7 max-w-[8rem] rounded-md border border-[var(--border-default)] px-1.5 inline-flex items-center gap-1 text-nav text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+              className="h-7 max-w-[8rem] shrink-0 rounded-md border border-[var(--border-default)] px-1.5 inline-flex items-center gap-1 text-nav text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
               aria-label={t('capability.session.openButton')}
               title={emptyAgentTitle}
               data-testid="session-agent-capability-button"
@@ -2043,22 +2424,49 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
                 </span>
               )}
             </button>
+            <span
+              className="min-w-0 max-w-[20rem] truncate text-nav font-medium text-[var(--text-primary)]"
+              title={emptySessionTitle}
+              data-testid="session-toolbar-title"
+            >
+              {emptySessionTitle}
+            </span>
+            <button
+              type="button"
+              onClick={() => void toggleBookmark()}
+              disabled={bookmarkBusy}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] disabled:opacity-50 ${
+                session.bookmarked
+                  ? 'text-[var(--accent-blue)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--warning)]'
+              }`}
+              aria-pressed={Boolean(session.bookmarked)}
+              aria-label={session.bookmarked ? t('replay.removeBookmark') : t('replay.bookmark')}
+              title={session.bookmarked
+                ? (session.bookmark_note?.trim()
+                  ? t('replay.bookmarkedWithNote', { note: session.bookmark_note.trim() })
+                  : t('replay.removeBookmark'))
+                : t('replay.bookmarkSession')}
+              data-testid="session-toolbar-bookmark"
+            >
+              <StarIcon size={14} filled={Boolean(session.bookmarked)} strokeWidth={1.8} />
+            </button>
             {rec && (
               <button
                 type="button"
                 onClick={() => setRecordPanelOpen(true)}
-                className={`h-7 rounded-md border px-2 inline-flex items-center gap-1.5 text-nav ${toneClass(rec.tone)}`}
+                className={`h-7 shrink-0 rounded-md border px-2 inline-flex items-center gap-1.5 text-nav ${toneClass(rec.tone)}`}
                 aria-label={t('record.pill.open')}
                 title={recordStatusLabel(rec, t)}
                 data-testid="session-record-status-button"
               >
-                <span className="truncate">{t('record.pill.label')}</span>
+                <span className="truncate">{recordStatusLabel(rec, t)}</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => setGitPanelOpen(true)}
-              className="h-7 rounded-md border border-[var(--border-default)] px-2 text-nav text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+              className="h-7 shrink-0 rounded-md border border-[var(--border-default)] px-2 text-nav text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
               data-testid="session-git-evidence-button"
             >
               {t('git.panel.open')}
@@ -2119,6 +2527,9 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
             )}
           </>
         )}
+        {notice && (
+          <ReplayToast notice={notice} closeLabel={t('common.close')} onDismiss={() => setNotice(null)} />
+        )}
       </main>
     )
   }
@@ -2151,8 +2562,11 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
       || navigator.platform
       || '')
     : ''
-  const findShortcut = /Mac|iPhone|iPad|iPod/i.test(uaPlatform) ? '⌘F' : 'Ctrl+F'
-  const sidebarShortcut = /Mac|iPhone|iPad|iPod/i.test(uaPlatform) ? '⌘B' : 'Ctrl+B'
+  const isMacPlatform = /Mac|iPhone|iPad|iPod/i.test(uaPlatform)
+  const findShortcut = isMacPlatform ? '⌘F' : 'Ctrl+F'
+  const sidebarShortcut = isMacPlatform ? '⌘B' : 'Ctrl+B'
+  const globalSearchShortcut = isMacPlatform ? '⌘K' : 'Ctrl+K'
+  const paletteShortcut = commandPaletteShortcut(isMacPlatform)
   const tokenExactFull =
     tokenHeader.kind === 'value' ? formatTokenCount(locale, tokenHeader.total, 'full') : ''
   const tokenHeaderText =
@@ -2166,18 +2580,52 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
             ? t('capability.session.tokensUnknown')
             : `${fmtTokens(tokenHeader.total, locale, tokenDisplayMode, tokenUnits)} ${t('replay.tokens')}`
 
+  const recordPres = presentFromSession(session)
+  const disclosure = computeToolbarDisclosure({
+    recordState: recordPres.state,
+    capHintKind: capHint.kind,
+    viewMode,
+    toolbarWidth,
+  })
+  const compactToolbar = computeCompactToolbarLayout(toolbarWidth, effectiveSplitPane)
+  const showRecordStatusInline = disclosure.showRecordStatusInline && compactToolbar.allowRecordStatusInline
+  const showGitEvidenceInline = disclosure.showGitEvidenceInline && compactToolbar.showNavPanelsInline
+  const sessionTitle = formatSessionToolbarTitle(session)
+  const capButtonToneClass =
+    capHint.kind === 'unsupported'
+      ? 'border-[var(--error)]/40 bg-[var(--error)]/10 text-[var(--error)]'
+      : capHint.kind === 'missing'
+        ? 'border-[var(--warning)]/40 bg-[var(--warning)]/10 text-[var(--warning)]'
+        : capHint.kind === 'estimated'
+          ? 'border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+          : 'border-[var(--border-default)] text-[var(--text-secondary)]'
+
   return (
-    <main className="flex-1 flex flex-col min-w-[360px] overflow-hidden relative">
-      <GlobalSearch query={searchQuery} onQueryChange={onSearchQueryChange} onSelect={onSelect} onOpenCodingQuotas={onOpenCodingQuotas} />
+    <main ref={paneRootRef} className={`flex-1 flex flex-col ${effectiveSplitPane ? 'min-w-0' : 'min-w-[360px]'} overflow-hidden relative`}>
+      {!hideGlobalSearch && (
+        <GlobalSearch
+          query={searchQuery}
+          onQueryChange={onSearchQueryChange}
+          onSelect={onSelect}
+          onOpenCodingQuotas={onOpenCodingQuotas}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={onShowSidebar}
+          sessionListShortcut={sessionListShortcut}
+          onHome={onHome}
+        />
+      )}
       {searchTarget && approximateSearchTarget === searchTarget && (
         <p role="status" className="px-3 py-1 text-helper text-[var(--text-muted)]">
           {t('search.exactMatchUnavailable')}
         </p>
       )}
-      <header className="relative flex-shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center px-3" style={{ height: '40px', zIndex: 'var(--z-sticky)' }} data-testid="session-toolbar">
-        <div className="flex items-center gap-2">
-          <OverviewButton onHome={onHome} />
-          <ResumeTerminalControl session={session} />
+      <header
+        ref={toolbarRef}
+        className="relative flex-shrink-0 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 px-3"
+        style={{ height: '40px', zIndex: 'var(--z-sticky)' }}
+        data-testid="session-toolbar"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <button
             type="button"
             onClick={() => {
@@ -2186,7 +2634,7 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
                 void fetchAgents().then(setAgentsCatalog).catch(() => setAgentsCatalog([]))
               }
             }}
-            className="h-7 max-w-[8rem] rounded-md border border-[var(--border-default)] px-1.5 inline-flex items-center gap-1 text-nav text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+            className={`h-7 max-w-[8rem] shrink-0 rounded-md border px-1.5 inline-flex items-center gap-1 text-nav hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${capButtonToneClass}`}
             aria-label={t('capability.session.openButton')}
             title={agentDisplayName}
             data-testid="session-agent-capability-button"
@@ -2218,95 +2666,316 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               </span>
             )}
           </button>
-          {session && (() => {
-            const rec = presentFromSession(session)
-            return (
+          <span
+            className="min-w-0 max-w-[16rem] shrink truncate text-nav font-medium text-[var(--text-primary)]"
+            title={sessionTitle}
+            data-testid="session-toolbar-title"
+          >
+            {sessionTitle}
+          </span>
+          <button
+            type="button"
+            onClick={() => void toggleBookmark()}
+            disabled={bookmarkBusy}
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] disabled:opacity-50 ${
+              session.bookmarked
+                ? 'text-[var(--accent-blue)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--warning)]'
+            }`}
+            aria-pressed={Boolean(session.bookmarked)}
+            aria-label={session.bookmarked ? t('replay.removeBookmark') : t('replay.bookmark')}
+            title={session.bookmarked
+              ? (session.bookmark_note?.trim()
+                ? t('replay.bookmarkedWithNote', { note: session.bookmark_note.trim() })
+                : t('replay.removeBookmark'))
+              : t('replay.bookmarkSession')}
+            data-testid="session-toolbar-bookmark"
+          >
+            <StarIcon size={14} filled={Boolean(session.bookmarked)} strokeWidth={1.8} />
+          </button>
+          {session.bookmarked && (
+            <button
+              type="button"
+              onClick={() => setNoteEditorOpen(true)}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                session.bookmark_note?.trim()
+                  ? 'text-[var(--accent-blue)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              aria-label={session.bookmark_note?.trim() ? t('replay.editBookmarkNote') : t('replay.addBookmarkNote')}
+              title={session.bookmark_note?.trim()
+                ? t('bookmark.noteWithValue', { note: session.bookmark_note.trim() })
+                : t('replay.addBookmarkNote')}
+              data-testid="session-toolbar-bookmark-note"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M5 3.75h10.5L20 8.25v12H5z" />
+                <path d="M15.5 3.75v4.5H20" />
+                <path d="M8.5 13h7M8.5 16.5h5" />
+              </svg>
+            </button>
+          )}
+          {compactToolbar.showResumeInline && (
+            <ResumeTerminalControl session={session} onNotice={showNotice} />
+          )}
+          {showRecordStatusInline && (
+            <button
+              type="button"
+              onClick={() => setRecordPanelOpen(true)}
+              className={`h-7 shrink-0 rounded-md border px-2 inline-flex items-center gap-1.5 text-nav hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${toneClass(recordPres.tone)}`}
+              aria-label={t('record.pill.open')}
+              title={recordStatusLabel(recordPres, t)}
+              data-testid="session-record-status-button"
+            >
+              <span className="truncate">{recordStatusLabel(recordPres, t)}</span>
+            </button>
+          )}
+          {showGitEvidenceInline && (
+            <button
+              type="button"
+              onClick={() => setGitPanelOpen(true)}
+              className={`h-7 shrink-0 rounded-md border px-2 text-nav ${
+                gitPanelOpen
+                  ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+              } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+              aria-expanded={gitPanelOpen}
+              data-testid="session-git-evidence-button"
+            >
+              {t('git.panel.open')}
+            </button>
+          )}
+          {compactToolbar.showMetaSummaryInline && (
+            <span className="min-w-0 flex-1 truncate px-1 text-helper text-[var(--text-secondary)]">
+              {viewMode === 'terminal' && terminalLoading ? (
+                <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-blue)]" data-testid="replay-status" data-state="loading">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-blue)]" />{t('replay.statusLoading')}
+                </span>
+              ) : sessionIsLive ? (
+                followOutput ? (
+                  <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-green)]" data-testid="replay-status" data-state="following">
+                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />{t('replay.statusFollowing')}
+                  </span>
+                ) : (
+                  <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-amber)]" data-testid="replay-status" data-state="paused">
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-amber)]" />{t('replay.statusPaused')}
+                  </span>
+                )
+              ) : (
+                <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--text-muted)]" data-testid="replay-status" data-state="ended">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />{t('replay.statusEnded')}
+                </span>
+              )}
+              {session.import_info && (
+                <span
+                  className="mr-1.5 inline-flex items-center gap-1 rounded-sm bg-[color-mix(in_srgb,var(--accent-blue)_15%,transparent)] px-1.5 text-meta font-medium text-[var(--accent-blue)]"
+                  title={t('replay.importedReadOnly')}
+                >
+                  {t('replay.importedFrom', { agent: getAgentLabel(session.import_info.original_agent_type), host: session.import_info.origin_host })}
+                </span>
+              )}
+              <span
+                data-testid="session-token-header"
+                title={tokenExactFull ? `${tokenExactFull} ${t('replay.tokens')}` : undefined}
+              >
+                {modelName} · {tokenHeaderText} · {formatNumber(locale, session.turn_count)} {t('replay.turns')}
+              </span>
+              {(session.rolled_back_turn_count ?? 0) > 0 && (
+                <span className="text-[var(--warning)]"> · +{formatNumber(locale, session.rolled_back_turn_count ?? 0)} {t('replay.rolledBack')}</span>
+              )}
+              {' · '}{sessionDuration}
+              {session.repository && <span className="text-[var(--text-muted)]"> · {session.repository.split('/').pop()}</span>}
+              {session.branch && <span className="text-[var(--text-muted)]">@{session.branch}</span>}
+              {session.created_at && (
+                <span className="text-[var(--text-muted)] ml-1 text-meta">
+                  {formatDate(locale, session.created_at)}
+                </span>
+              )}
+              {session.todos && session.todos.length > 0 && (
+                <span className="ml-1 text-[var(--accent-green)]">{session.todos.filter(t => t.status === 'done').length}/{session.todos.length} done</span>
+              )}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5 overflow-hidden">
+          {compactToolbar.showViewSwitchInline && (
+            <div
+              role="group"
+              aria-label={t('replay.viewMode')}
+              data-testid="view-mode-switch"
+              className="inline-flex h-7 shrink-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] p-0.5"
+            >
               <button
                 type="button"
-                onClick={() => setRecordPanelOpen(true)}
-                className={`h-7 rounded-md border px-2 inline-flex items-center gap-1.5 text-nav hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${toneClass(rec.tone)}`}
-                aria-label={t('record.pill.open')}
-                title={recordStatusLabel(rec, t)}
-                data-testid="session-record-status-button"
+                onClick={() => {
+                  startTransition(() => setViewMode('terminal'))
+                }}
+                aria-pressed={viewMode === 'terminal'}
+                data-testid="view-mode-terminal"
+                className={`h-6 whitespace-nowrap rounded-[4px] px-2 text-nav font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                  viewMode === 'terminal'
+                    ? 'bg-[var(--bg-surface)] text-[var(--accent-blue)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
               >
-                <span className="truncate">{t('record.pill.label')}</span>
+                {t('replay.viewTerminal')}
               </button>
-            )
-          })()}
-          <button
-            type="button"
-            onClick={() => setGitPanelOpen(true)}
-            className={`h-7 rounded-md border px-2 text-nav ${
-              gitPanelOpen
-                ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
-                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-            } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-            aria-expanded={gitPanelOpen}
-            data-testid="session-git-evidence-button"
-          >
-            {t('git.panel.open')}
-          </button>
-          {bookmarkError && (
-            <span className="text-meta text-[var(--error)]" role="status">
-              {t(bookmarkError)}
-            </span>
+              <button
+                type="button"
+                onClick={() => {
+                  startTransition(() => setViewMode('analytics'))
+                }}
+                aria-pressed={viewMode === 'analytics'}
+                data-testid="view-mode-analytics"
+                className={`h-6 whitespace-nowrap rounded-[4px] px-2 text-nav font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                  viewMode === 'analytics'
+                    ? 'bg-[var(--bg-surface)] text-[var(--accent-blue)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('replay.analytics')}
+              </button>
+            </div>
           )}
-          {snippetNotice && (
-            <span className={`text-meta ${snippetNotice === 'snippets.saved' ? 'text-[var(--success)]' : 'text-[var(--error)]'}`} role="status">
-              {t(snippetNotice)}
-            </span>
+
+          {disclosure.showTerminalControls && compactToolbar.showFindInline && (
+            <button
+              type="button"
+              onClick={toggleTerminalSearch}
+              className={`h-7 whitespace-nowrap rounded-md px-2 inline-flex items-center gap-1 text-nav ${
+                searchOpen
+                  ? 'text-[var(--accent-blue)] bg-[var(--accent-blue)]/10'
+                  : 'text-[var(--text-secondary)]'
+              } hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+              title={t('replay.findTitle', { shortcut: findShortcut })}
+              aria-pressed={searchOpen}
+              data-testid="session-terminal-find-button"
+            >
+              <SearchIcon className="h-3.5 w-3.5" />
+              {t('replay.find')}
+            </button>
           )}
-          {openFileError && (
-            <span className="text-meta text-[var(--error)]" role="status">
-              {openFileError}
-            </span>
+
+          {disclosure.showTerminalControls && compactToolbar.showNavPanelsInline && (
+            <>
+              <span className="text-[var(--border-default)]" aria-hidden="true">|</span>
+              <div className="flex items-center gap-1.5" role="group" aria-label={t('replay.navigation')}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowUserPanel(v => {
+                      const next = !v
+                      if (next) {
+                        setShowToolPanel(false)
+                        setShowOutlinePanel(false)
+                        setToolFilterRequest(null)
+                      } else {
+                        setNavPinned(false)
+                      }
+                      return next
+                    })
+                  }}
+                  className={`h-7 whitespace-nowrap rounded-md border px-2 text-nav ${
+                    showUserPanel
+                      ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+                      : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+                  title={t('replay.messages')}
+                  data-testid="session-nav-messages"
+                >
+                  {t('replay.messages')}{interactionCount > 0 ? ` ${formatNumber(locale, interactionCount)}` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolPanel(v => {
+                      const next = !v
+                      if (next) {
+                        setShowUserPanel(false)
+                        setShowOutlinePanel(false)
+                      } else {
+                        setToolFilterRequest(null)
+                        setNavPinned(false)
+                      }
+                      return next
+                    })
+                  }}
+                  className={`h-7 whitespace-nowrap rounded-md border px-2 text-nav ${
+                    showToolPanel
+                      ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+                      : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+                  title={t('replay.toolCalls')}
+                  data-testid="session-nav-tools"
+                >
+                  {t('replay.toolCalls')}{toolCallCount > 0 ? ` ${formatNumber(locale, toolCallCount)}` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowOutlinePanel(v => {
+                      const next = !v
+                      if (next) {
+                        setShowUserPanel(false)
+                        setShowToolPanel(false)
+                        setToolFilterRequest(null)
+                      } else {
+                        setNavPinned(false)
+                      }
+                      return next
+                    })
+                  }}
+                  className={`h-7 whitespace-nowrap rounded-md border px-2 text-nav ${
+                    showOutlinePanel
+                      ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+                      : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+                  title={t('replay.outline')}
+                  data-testid="session-nav-outline"
+                >
+                  {t('replay.outline')}{outlineCount > 0 ? ` ${formatNumber(locale, outlineCount)}` : ''}
+                </button>
+              </div>
+              {compactToolbar.showTurnCounterInline && (
+                <span
+                  ref={visibleRangeLabelRef}
+                  data-testid="session-turn-counter"
+                  className="flex-shrink-0 text-meta text-[var(--text-muted)]"
+                >
+                  {visibleRangeRef.current
+                    ? `Turn ${visibleRangeRef.current.start + 1}-${visibleRangeRef.current.end + 1}/${turns.length}`
+                    : `Turn ?/${session.turn_count}`}
+                </span>
+              )}
+            </>
           )}
-          <span className="text-[var(--border-default)]">|</span>
-          <button
-            type="button"
-            onClick={toggleTerminalSearch}
-            className={`h-7 rounded-md px-2 inline-flex items-center gap-1 text-nav ${
-              viewMode === 'terminal' && searchOpen
-                ? 'text-[var(--accent-blue)] bg-[var(--accent-blue)]/10'
-                : 'text-[var(--text-secondary)]'
-            } hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-            title={t('replay.findTitle', { shortcut: findShortcut })}
-            aria-pressed={viewMode === 'terminal' && searchOpen}
-            data-testid="session-terminal-find-button"
-          >
-            <SearchIcon className="h-3.5 w-3.5" />
-            {t('replay.find')}
-          </button>
-          <button
-            onClick={() => {
-              startTransition(() => setViewMode(v => v === 'analytics' ? 'terminal' : 'analytics'))
-            }}
-            className={`h-7 rounded-md px-2 text-nav ${viewMode === 'analytics' ? 'text-[var(--accent-blue)] bg-[var(--accent-blue)]/10' : 'text-[var(--text-secondary)]'} hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-          >
-            {t('replay.analytics')}
-          </button>
-          <span className="text-[var(--border-default)]">|</span>
-          <a href={`/api/sessions/${session.id}/export`} className="h-7 rounded-md px-2 inline-flex items-center text-nav text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] no-underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]">{t('replay.export')}</a>
-          <span className="text-[var(--border-default)]">|</span>
-          <button
-            onClick={() => setShowAIPanel(true)}
-            className={`h-7 rounded-md px-2 text-nav ${
-              showAIPanel
-                ? 'bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
-                : 'text-[var(--text-secondary)]'
-            } hover:bg-[color-mix(in_srgb,var(--accent-blue)_12%,transparent)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-            title={t('replay.aiPanel')}
-            aria-expanded={showAIPanel}
-            aria-controls="session-assistant-panel"
-          >
-            {t('replay.sessionAssistant')}
-          </button>
-          {collabAvailable && (
+
+          {compactToolbar.showAssistantInline && (
+            <>
+              <span className="text-[var(--border-default)]" aria-hidden="true">|</span>
+              <button
+                type="button"
+                onClick={() => setShowAIPanel(true)}
+                className={`h-7 whitespace-nowrap rounded-md px-2 text-nav ${
+                  showAIPanel
+                    ? 'bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+                    : 'text-[var(--text-secondary)]'
+                } hover:bg-[color-mix(in_srgb,var(--accent-blue)_12%,transparent)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
+                title={t('replay.aiPanel')}
+                aria-expanded={showAIPanel}
+                aria-controls="session-assistant-panel"
+              >
+                {t('replay.sessionAssistant')}
+              </button>
+            </>
+          )}
+          {collabAvailable && compactToolbar.showCollabInline && (
             <button
               type="button"
               ref={collabEntryRef}
               onClick={() => setCollabModePersist(collabMode === 'closed' ? 'expanded' : 'closed')}
-              className={`h-7 rounded-md px-2 text-nav ${
+              className={`h-7 whitespace-nowrap rounded-md px-2 text-nav ${
                 collabDockOpen
                   ? 'bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
                   : 'text-[var(--text-secondary)]'
@@ -2319,142 +2988,216 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               {t('collaboration.dock.open')}
             </button>
           )}
-        </div>
-        <span className="flex-1 text-center text-helper text-[var(--text-secondary)] truncate px-2">
-          {/*
-            Explicit live-state indicator: the four states the replay can be
-            in. 加载中 wins while the initial render streams; for a live
-            session the follow toggle decides 追尾中 vs 已暂停; a session
-            whose source stopped writing shows 来源已停止 instead of silently
-            losing the badge. Deliberately chromeless (no pill background, no
-            hover, default cursor): it sits inside the meta text run as a
-            colored-dot status readout, not a button.
-          */}
-          {viewMode === 'terminal' && terminalLoading ? (
-            <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-blue)]" data-testid="replay-status" data-state="loading">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-blue)]" />{t('replay.statusLoading')}
-            </span>
-          ) : sessionIsLive ? (
-            followOutput ? (
-              <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-green)]" data-testid="replay-status" data-state="following">
-                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />{t('replay.statusFollowing')}
-              </span>
-            ) : (
-              <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--accent-amber)]" data-testid="replay-status" data-state="paused">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-amber)]" />{t('replay.statusPaused')}
-              </span>
-            )
-          ) : (
-            <span className="mr-1.5 inline-flex cursor-default items-center gap-1 text-meta text-[var(--text-muted)]" data-testid="replay-status" data-state="ended">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />{t('replay.statusEnded')}
-            </span>
-          )}
-          {session.import_info && (
-            <span
-              className="mr-1.5 inline-flex items-center gap-1 rounded-sm bg-[color-mix(in_srgb,var(--accent-blue)_15%,transparent)] px-1.5 text-meta font-medium text-[var(--accent-blue)]"
-              title={t('replay.importedReadOnly')}
-            >
-              {t('replay.importedFrom', { agent: getAgentLabel(session.import_info.original_agent_type), host: session.import_info.origin_host })}
-            </span>
-          )}
-          <span
-            data-testid="session-token-header"
-            title={tokenExactFull ? `${tokenExactFull} ${t('replay.tokens')}` : undefined}
-          >
-            {modelName} · {tokenHeaderText} · {formatNumber(locale, session.turn_count)} {t('replay.turns')}
-          </span>
-          {(session.rolled_back_turn_count ?? 0) > 0 && (
-            <span className="text-[var(--warning)]"> · +{formatNumber(locale, session.rolled_back_turn_count ?? 0)} {t('replay.rolledBack')}</span>
-          )}
-          {' · '}{sessionDuration}
-          {session.repository && <span className="text-[var(--text-muted)]"> · {session.repository.split('/').pop()}</span>}
-          {session.branch && <span className="text-[var(--text-muted)]">@{session.branch}</span>}
-          {session.created_at && (
-            <span className="text-[var(--text-muted)] ml-1 text-meta">
-              {formatDate(locale, session.created_at)}
-            </span>
-          )}
-          {session.todos && session.todos.length > 0 && (
-            <span className="ml-1 text-[var(--accent-green)]">{session.todos.filter(t => t.status === 'done').length}/{session.todos.length} done</span>
-          )}
-        </span>
-        <span className="text-[var(--border-default)] mx-1">|</span>
-        <div className="flex items-center gap-2 mr-4">
-          <span className="text-nav text-[var(--text-muted)]">{t('replay.navigation')}</span>
           <button
-            onClick={() => {
-              setShowUserPanel(v => {
-                const next = !v
-                if (next) {
-                  setShowToolPanel(false)
-                  setShowOutlinePanel(false)
-                  setToolFilterRequest(null)
-                } else {
-                  setNavPinned(false)
-                }
-                return next
-              })
-            }}
-            className={`h-7 whitespace-nowrap rounded-md border px-2 text-nav ${
-              showUserPanel
+            ref={moreButtonRef}
+            type="button"
+            onClick={() => setMoreMenuOpen(open => !open)}
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border text-nav focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+              moreMenuOpen
                 ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
                 : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-            } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-            title={t('replay.messages')}
+            }`}
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            aria-label={t('replay.moreActions')}
+            title={t('replay.moreActions')}
+            data-testid="session-toolbar-more"
           >
-            {t('replay.messages')}{interactionCount > 0 ? ` ${formatNumber(locale, interactionCount)}` : ''}
-          </button>
-          <button
-            onClick={() => {
-              setShowToolPanel(v => {
-                const next = !v
-                if (next) {
-                  setShowUserPanel(false)
-                  setShowOutlinePanel(false)
-                } else {
-                  setToolFilterRequest(null)
-                  setNavPinned(false)
-                }
-                return next
-              })
-            }}
-            className={`h-7 whitespace-nowrap rounded-md border px-2 text-nav ${
-              showToolPanel
-                ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
-                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-            } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-            title={t('replay.toolCalls')}
-          >
-            {t('replay.toolCalls')}{toolCallCount > 0 ? ` ${formatNumber(locale, toolCallCount)}` : ''}
-          </button>
-          <button
-            onClick={() => {
-              setShowOutlinePanel(v => {
-                const next = !v
-                if (next) {
-                  setShowUserPanel(false)
-                  setShowToolPanel(false)
-                  setToolFilterRequest(null)
-                } else {
-                  setNavPinned(false)
-                }
-                return next
-              })
-            }}
-            className={`h-7 whitespace-nowrap rounded-md border px-2 text-nav ${
-              showOutlinePanel
-                ? 'border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
-                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-            } focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]`}
-            title={t('replay.outline')}
-          >
-            {t('replay.outline')}{outlineCount > 0 ? ` ${formatNumber(locale, outlineCount)}` : ''}
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="3" cy="8" r="1.4" />
+              <circle cx="8" cy="8" r="1.4" />
+              <circle cx="13" cy="8" r="1.4" />
+            </svg>
           </button>
         </div>
-        <span ref={visibleRangeLabelRef} className="flex-shrink-0 text-meta text-[var(--text-muted)]">
-          Turn ?/{session.turn_count}
-        </span>
       </header>
+      {moreMenuOpen && createPortal(
+        <div
+          ref={moreMenuRef}
+          role="menu"
+          data-testid="session-toolbar-more-menu"
+          style={{ left: moreMenuPos.left, top: moreMenuPos.top }}
+          className="fixed z-[10000] min-w-[200px] rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg"
+        >
+          {!compactToolbar.showViewSwitchInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-view-mode"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                startTransition(() => setViewMode(v => (v === 'terminal' ? 'analytics' : 'terminal')))
+              }}
+              className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              {viewMode === 'terminal' ? t('replay.analytics') : t('replay.viewTerminal')}
+            </button>
+          )}
+          {disclosure.showTerminalControls && !compactToolbar.showFindInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-find"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                openTerminalSearch()
+              }}
+              className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              <span>{t('replay.find')}</span>
+              <span className="shrink-0 text-meta text-[var(--text-muted)]">{findShortcut}</span>
+            </button>
+          )}
+          {disclosure.showTerminalControls && !compactToolbar.showNavPanelsInline && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-toolbar-more-messages"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setShowUserPanel(v => {
+                    const next = !v
+                    if (next) {
+                      setShowToolPanel(false)
+                      setShowOutlinePanel(false)
+                      setToolFilterRequest(null)
+                    } else {
+                      setNavPinned(false)
+                    }
+                    return next
+                  })
+                }}
+                className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+              >
+                <span>{t('replay.messages')}</span>
+                {interactionCount > 0 && (
+                  <span className="shrink-0 text-meta text-[var(--text-muted)]">{formatNumber(locale, interactionCount)}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-toolbar-more-tools"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setShowToolPanel(v => {
+                    const next = !v
+                    if (next) {
+                      setShowUserPanel(false)
+                      setShowOutlinePanel(false)
+                    } else {
+                      setToolFilterRequest(null)
+                      setNavPinned(false)
+                    }
+                    return next
+                  })
+                }}
+                className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+              >
+                <span>{t('replay.toolCalls')}</span>
+                {toolCallCount > 0 && (
+                  <span className="shrink-0 text-meta text-[var(--text-muted)]">{formatNumber(locale, toolCallCount)}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-toolbar-more-outline"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setShowOutlinePanel(v => {
+                    const next = !v
+                    if (next) {
+                      setShowUserPanel(false)
+                      setShowToolPanel(false)
+                      setToolFilterRequest(null)
+                    } else {
+                      setNavPinned(false)
+                    }
+                    return next
+                  })
+                }}
+                className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+              >
+                <span>{t('replay.outline')}</span>
+                {outlineCount > 0 && (
+                  <span className="shrink-0 text-meta text-[var(--text-muted)]">{formatNumber(locale, outlineCount)}</span>
+                )}
+              </button>
+            </>
+          )}
+          {!compactToolbar.showAssistantInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-ai"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                setShowAIPanel(true)
+              }}
+              className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              {t('replay.sessionAssistant')}
+            </button>
+          )}
+          {collabAvailable && !compactToolbar.showCollabInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-collab"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                setCollabModePersist(collabMode === 'closed' ? 'expanded' : 'closed')
+              }}
+              className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              {t('collaboration.dock.open')}
+            </button>
+          )}
+          {!showRecordStatusInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-record-status"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                setRecordPanelOpen(true)
+              }}
+              className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              <span>{t('record.pill.open')}</span>
+              <span className="shrink-0 text-meta text-[var(--accent-green)]">
+                ✓ {recordStatusLabel(recordPres, t)}
+              </span>
+            </button>
+          )}
+          {!showGitEvidenceInline && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="session-toolbar-more-git-evidence"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                setGitPanelOpen(true)
+              }}
+              className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+            >
+              {t('git.panel.open')}
+            </button>
+          )}
+          <a
+            role="menuitem"
+            href={`/api/sessions/${session.id}/export`}
+            data-testid="session-toolbar-more-export"
+            onClick={() => setMoreMenuOpen(false)}
+            className="block w-full px-3 py-1.5 text-left text-helper text-[var(--text-primary)] no-underline hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden"
+          >
+            {t('replay.export')}
+          </a>
+        </div>,
+        document.body,
+      )}
 
       {presentFromSession(session).state === 'degraded' && !degradedBannerDismissed && (
         <div
@@ -2489,6 +3232,8 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
             <h3 className="text-nav font-semibold text-[var(--text-primary)] mb-3">{t('replay.shortcuts')}</h3>
             <div className="space-y-2 text-helper">
               {[
+                [paletteShortcut, t('replay.shortcutCommandPalette')],
+                [globalSearchShortcut, t('replay.shortcutGlobalSearch')],
                 ['j / ↓', t('replay.shortcutNext')],
                 ['k / ↑', t('replay.shortcutPrevious')],
                 [findShortcut, t('replay.shortcutFind')],
@@ -2566,6 +3311,21 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               </span>
               <button
                 type="button"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('si-open-split-session', {
+                    detail: {
+                      id: childContext.parentId,
+                      agentType: childContext.parentAgentType || session.agent_type,
+                    },
+                  }))
+                }}
+                className="h-6 flex-shrink-0 rounded-md border border-[var(--border-default)] px-2 text-meta text-[var(--text-secondary)] hover:border-[var(--accent-blue)]/50 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--accent-blue)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                data-testid="collaboration-compare-parent"
+              >
+                {t('split.compareWithParent')}
+              </button>
+              <button
+                type="button"
                 onClick={(e) => { if (!openOnModifiedClick(e, childContext.parentAgentType, childContext.parentId)) returnToParentSession() }}
                 onAuxClick={(e) => { openOnModifiedClick(e, childContext.parentAgentType, childContext.parentId) }}
                 className="h-6 flex-shrink-0 rounded-md px-2 text-meta text-[var(--accent-blue)] hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
@@ -2603,126 +3363,126 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
               returnToParentActive={Boolean(childContext && sessionId === childContext.childId)}
             />
           )}
-          <div className="relative flex min-w-0 flex-1 overflow-hidden">
-          <div className="relative flex min-w-0 flex-1 overflow-hidden">
-          {viewMode === 'terminal' && searchOpen && (
-            <TerminalSearchBar
-              controlRef={termControlRef}
-              refreshToken={foldVersion}
-              focusToken={searchFocusToken}
-              rightInset={navPinned && (showUserPanel || showToolPanel || showOutlinePanel) ? navPanelWidth : 0}
-              onClose={() => setSearchOpen(false)}
-            />
-          )}
-          {viewMode === 'analytics' ? (
-            <Suspense fallback={<AnalyticsSkeleton />}>
-              <AnalyticsView sessionId={session.id} agentType={session.agent_type} isLive={session.is_live} onJumpToTurn={handleJumpToTurn} onJumpToTool={handleJumpToTool} />
-            </Suspense>
-          ) : tsKinds !== null && (
-            <Suspense fallback={<div className="flex-1 bg-[#1a1b26]" />}>
-              <TerminalPanel
-                sessionId={session.id}
-                agentType={session.agent_type}
-                folds={folds}
-                tsKinds={tsKinds}
-                followOutput={followOutput && sessionIsLive}
-                onFollowDisable={() => setFollowOutput(false)}
-                initialScrollLine={restoreScrollLine}
-                initialViewportAnchor={restoreViewportAnchor}
-                onSaveViewportAnchor={handleSaveViewportAnchor}
-                onLoadingChange={setTerminalLoading}
-                onFoldChange={handleFoldChange}
-                onFoldPathActivate={(bufLine, meta) => openFilePopover(bufLine, meta, null)}
-                onContextMenu={handleTerminalContextMenu}
-                onScrollMetrics={handleTerminalScrollMetrics}
-                onColsReady={handleColsReady}
-                controlRef={termControlRef}
-                expectedLines={positionsData?.total_lines}
-                userPositions={userHighlightRanges}
-                onJumpToUserMessage={handlePanelJump}
-              />
-            </Suspense>
-          )}
-          {sessionIsLive && viewMode === 'terminal' && (
-            <button
-              type="button"
-              data-testid="follow-fab"
-              onClick={handleToggleFollow}
-              className={`absolute bottom-3 z-[var(--z-sticky)] h-9 rounded-full border px-3.5 inline-flex items-center gap-1.5 text-nav shadow-md backdrop-blur-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
-                followOutput
-                  ? 'border-[var(--accent-green)]/40 bg-[color-mix(in_srgb,var(--accent-green)_18%,var(--bg-surface))] text-[var(--accent-green)]'
-                  : 'border-[var(--border-default)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-              }`}
-              style={{
-                right: 12 + (navPinned && (showUserPanel || showToolPanel) ? navPanelWidth : 0),
-              }}
-              title={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
-              aria-pressed={followOutput}
-              aria-label={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
-            >
-              {followOutput && (
-                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />
+          <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+              {viewMode === 'terminal' && searchOpen && (
+                <TerminalSearchBar
+                  controlRef={termControlRef}
+                  refreshToken={foldVersion}
+                  focusToken={searchFocusToken}
+                  rightInset={rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth, navPinned })}
+                  onClose={() => setSearchOpen(false)}
+                />
               )}
-              {t('replay.follow')}
-            </button>
-          )}
-          {viewMode === 'terminal' && showUserPanel && (
-            <UserMessagePanel
-              positions={positionsData}
-              building={positionsBuilding}
-              agentType={session.agent_type}
-              pinned={navPinned}
-              onPinnedChange={setNavPinned}
-              onWidthChange={setNavPanelWidth}
-              onJump={handlePanelJump}
-              savingSnippet={snippetSaving}
-              onSaveAssistantSnippet={(turnIndex, fallbackContent) => {
-                const assistantContent = session.turns.find(turn => turn.turn_index === turnIndex)?.assistant_message || fallbackContent
-                void saveSnippet(assistantContent, 'assistant', turnIndex)
-              }}
-              onClose={() => {
-                setShowUserPanel(false)
-                setNavPinned(false)
-              }}
-            />
-          )}
-          {/* 浮层覆盖在终端右侧:不改变终端布局宽度,开关面板不会触发
-              列数变化 → 整屏重渲染 → minimap 闪烁。 */}
-          {viewMode === 'terminal' && showToolPanel && (
-            <ToolCallPanel
-              positions={positionsData}
-              building={positionsBuilding}
-              pinned={navPinned}
-              onPinnedChange={setNavPinned}
-              onWidthChange={setNavPanelWidth}
-              filterRequest={toolFilterRequest}
-              onJump={handlePanelJump}
-              onClose={() => {
-                setShowToolPanel(false)
-                setNavPinned(false)
-                // 面板生命周期结束,清掉分析页带来的筛选请求,
-                // 避免下次手动打开时又套用旧筛选。
-                setToolFilterRequest(null)
-              }}
-            />
-          )}
-          {viewMode === 'terminal' && showOutlinePanel && (
-            <KeyEventOutlinePanel
-              positions={positionsData}
-              building={positionsBuilding}
-              currentKey={currentOutlineKey}
-              pinned={navPinned}
-              onPinnedChange={setNavPinned}
-              onWidthChange={setNavPanelWidth}
-              onJump={handlePanelJump}
-              onClose={() => {
-                setShowOutlinePanel(false)
-                setNavPinned(false)
-              }}
-            />
-          )}
+              {viewMode === 'analytics' ? (
+                <Suspense fallback={<AnalyticsSkeleton />}>
+                  <AnalyticsView sessionId={session.id} agentType={session.agent_type} isLive={session.is_live} onJumpToTurn={handleJumpToTurn} onJumpToTool={handleJumpToTool} />
+                </Suspense>
+              ) : tsKinds !== null && (
+                <Suspense fallback={<div className="flex-1 bg-[#1a1b26]" />}>
+                  <TerminalPanel
+                    sessionId={session.id}
+                    agentType={session.agent_type}
+                    folds={folds}
+                    tsKinds={tsKinds}
+                    followOutput={followOutput && sessionIsLive}
+                    onFollowDisable={() => setFollowOutput(false)}
+                    initialScrollLine={restoreScrollLine}
+                    initialViewportAnchor={restoreViewportAnchor}
+                    onSaveViewportAnchor={handleSaveViewportAnchor}
+                    onLoadingChange={setTerminalLoading}
+                    onFoldChange={handleFoldChange}
+                    onFoldPathActivate={(bufLine, meta) => openFilePopover(bufLine, meta, null)}
+                    onContextMenu={handleTerminalContextMenu}
+                    onScrollMetrics={handleTerminalScrollMetrics}
+                    onColsReady={handleColsReady}
+                    controlRef={termControlRef}
+                    expectedLines={positionsData?.total_lines}
+                    userPositions={userHighlightRanges}
+                    onJumpToUserMessage={handlePanelJump}
+                  />
+                </Suspense>
+              )}
+              {sessionIsLive && viewMode === 'terminal' && (
+                <button
+                  type="button"
+                  data-testid="follow-fab"
+                  onClick={handleToggleFollow}
+                  className={`absolute bottom-3 z-[var(--z-sticky)] h-9 rounded-full border px-3.5 inline-flex items-center gap-1.5 text-nav shadow-md backdrop-blur-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                    followOutput
+                      ? 'border-[var(--accent-green)]/40 bg-[color-mix(in_srgb,var(--accent-green)_18%,var(--bg-surface))] text-[var(--accent-green)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                  style={{
+                    right: 12 + rightNavPanelInset({ showUserPanel, showToolPanel, showOutlinePanel, navPanelWidth, navPinned }),
+                  }}
+                  title={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
+                  aria-pressed={followOutput}
+                  aria-label={followOutput ? t('replay.followFabOn') : t('replay.followFabOff')}
+                >
+                  {followOutput && (
+                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-green)]" />
+                  )}
+                  {t('replay.follow')}
+                </button>
+              )}
+            </div>
+            {viewMode === 'terminal' && showUserPanel && (
+              <UserMessagePanel
+                positions={positionsData}
+                building={positionsBuilding}
+                agentType={session.agent_type}
+                pinned={navPinned}
+                onPinnedChange={setNavPinned}
+                onWidthChange={setNavPanelWidth}
+                onJump={handlePanelJump}
+                savingSnippet={snippetSaving}
+                onSaveAssistantSnippet={(turnIndex, fallbackContent) => {
+                  const assistantContent = session.turns.find(turn => turn.turn_index === turnIndex)?.assistant_message || fallbackContent
+                  void saveSnippet(assistantContent, 'assistant', turnIndex)
+                }}
+                onClose={() => {
+                  setShowUserPanel(false)
+                  setNavPinned(false)
+                }}
+              />
+            )}
+            {/* 浮层/停靠导航面板:未固定时绝对定位覆盖右侧,固定时作为右侧弹性分栏
+                与左侧终端并排显示,不遮挡终端内容。 */}
+            {viewMode === 'terminal' && showToolPanel && (
+              <ToolCallPanel
+                positions={positionsData}
+                building={positionsBuilding}
+                pinned={navPinned}
+                onPinnedChange={setNavPinned}
+                onWidthChange={setNavPanelWidth}
+                filterRequest={toolFilterRequest}
+                onJump={handlePanelJump}
+                onClose={() => {
+                  setShowToolPanel(false)
+                  setNavPinned(false)
+                  // 面板生命周期结束,清掉分析页带来的筛选请求,
+                  // 避免下次手动打开时又套用旧筛选。
+                  setToolFilterRequest(null)
+                }}
+              />
+            )}
+            {viewMode === 'terminal' && showOutlinePanel && (
+              <KeyEventOutlinePanel
+                positions={positionsData}
+                building={positionsBuilding}
+                currentKey={currentOutlineKey}
+                pinned={navPinned}
+                onPinnedChange={setNavPinned}
+                onWidthChange={setNavPanelWidth}
+                onJump={handlePanelJump}
+                onClose={() => {
+                  setShowOutlinePanel(false)
+                  setNavPinned(false)
+                }}
+              />
+            )}
           </div>
-        </div>
         </div>
         <MiniMap
           turns={turns}
@@ -2758,7 +3518,50 @@ export default function ReplayView({ sessionId, searchQuery, onSearchQueryChange
         agents={agentsCatalog}
         onClose={() => setCapCompareOpen(false)}
       />
+
+      {notice && (
+        <ReplayToast notice={notice} closeLabel={t('common.close')} onDismiss={() => setNotice(null)} />
+      )}
     </main>
+  )
+}
+
+function ReplayToast({
+  notice,
+  closeLabel,
+  onDismiss,
+}: {
+  notice: ToolbarNotice
+  closeLabel: string
+  onDismiss: () => void
+}) {
+  return (
+    <div
+      role={notice.kind === 'error' ? 'alert' : 'status'}
+      aria-live={notice.kind === 'error' ? 'assertive' : 'polite'}
+      data-testid="replay-toast"
+      data-kind={notice.kind}
+      className={`pointer-events-auto absolute bottom-4 left-4 z-[var(--z-toast)] flex max-w-[min(28rem,calc(100%-2rem))] items-center gap-2 rounded-md border px-3 py-1.5 text-helper shadow-lg ${
+        notice.kind === 'error'
+          ? 'border-[var(--error)]/40 bg-[var(--bg-surface)] text-[var(--error)]'
+          : notice.kind === 'success'
+            ? 'border-[var(--accent-green)]/40 bg-[var(--bg-surface)] text-[var(--accent-green)]'
+            : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+      }`}
+    >
+      <span className="min-w-0 flex-1 break-words">{notice.message}</span>
+      {notice.kind === 'error' && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+          aria-label={closeLabel}
+          data-testid="replay-toast-dismiss"
+        >
+          <CloseIcon className="h-3 w-3" />
+        </button>
+      )}
+    </div>
   )
 }
 

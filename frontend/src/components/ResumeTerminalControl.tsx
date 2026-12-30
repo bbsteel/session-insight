@@ -12,6 +12,7 @@ import {
 } from '../resumePresentation'
 interface Props {
   session: SessionDetail
+  onNotice?: (kind: 'success' | 'info' | 'error', message: string) => void
 }
 
 function terminalLabel(status: SessionTerminalStatus, t: (key: string, vars?: Record<string, string | number>) => string): string {
@@ -30,8 +31,10 @@ const actionTestId: Record<ResumeMenuActionKind, string> = {
 // until the next action instead.
 const FEEDBACK_TIMEOUT_MS = 6000
 
-export default function ResumeTerminalControl({ session }: Props) {
+export default function ResumeTerminalControl({ session, onNotice }: Props) {
   const { t } = useI18n()
+  const onNoticeRef = useRef(onNotice)
+  onNoticeRef.current = onNotice
   const [plan, setPlan] = useState<ResumePlan | null>(null)
   const [terminal, setTerminal] = useState<SessionTerminalStatus | null>(null)
   const [busy, setBusy] = useState(false)
@@ -46,6 +49,14 @@ export default function ResumeTerminalControl({ session }: Props) {
   const menuButtonRef = useRef<HTMLButtonElement>(null)
 
   const clearFeedback = useCallback(() => setFeedback(''), [])
+  const reportFeedback = useCallback((message: string, kind: 'success' | 'info' = 'success') => {
+    setFeedback(message)
+    if (message) onNoticeRef.current?.(kind, message)
+  }, [])
+  const reportError = useCallback((message: string) => {
+    setError(message)
+    if (message) onNoticeRef.current?.('error', message)
+  }, [])
 
   const positionMenu = useCallback(() => {
     const rect = rootRef.current?.getBoundingClientRect()
@@ -68,8 +79,8 @@ export default function ResumeTerminalControl({ session }: Props) {
   const openMenu = useCallback(() => {
     positionMenu()
     setMenuOpen(true)
-    void refresh().catch(err => setError(errorMessage(err, t)))
-  }, [positionMenu, refresh, t])
+    void refresh().catch(err => reportError(errorMessage(err, t)))
+  }, [positionMenu, refresh, reportError, t])
 
   useEffect(() => {
     let cancelled = false
@@ -106,13 +117,13 @@ export default function ResumeTerminalControl({ session }: Props) {
       void fetchSessionTerminal(session.id, session.agent_type)
         .then(next => {
           setTerminal(next)
-          if (next.state === 'active') setFeedback(t('resume.verified'))
-          if (next.state === 'stopped') setError(t('resume.notVerified'))
+          if (next.state === 'active') reportFeedback(t('resume.verified'), 'success')
+          if (next.state === 'stopped') reportError(t('resume.notVerified'))
         })
         .catch(() => {})
     }, 1200)
     return () => window.clearInterval(timer)
-  }, [session.agent_type, session.id, t, terminal?.state])
+  }, [reportError, reportFeedback, session.agent_type, session.id, t, terminal?.state])
 
   // Success/info feedback fades after a short dwell; errors stay until the
   // next action so a failed resume never silently reverts to "Continue work".
@@ -163,26 +174,26 @@ export default function ResumeTerminalControl({ session }: Props) {
     if (!canLaunch) return
     setBusy(true)
     setError('')
-    setFeedback(t('resume.starting'))
+    reportFeedback(t('resume.starting'), 'info')
     closeMenu(false)
     try {
       const result = await resumeSession(session.id, session.agent_type, unsafe)
       setTerminal(result.terminal)
-      setFeedback(t('resume.terminalOpened', { terminal: result.terminal.terminal_name || t('resume.terminal') }))
+      reportFeedback(t('resume.terminalOpened', { terminal: result.terminal.terminal_name || t('resume.terminal') }), 'info')
       const next = await refresh().catch(() => null)
       if (next && (next.terminal.state === 'active' || next.terminal.state === 'active_unknown')) {
         // Verification can land before the launching-state poll observes it.
-        setFeedback(t('resume.verified'))
+        reportFeedback(t('resume.verified'), 'success')
       } else if (next && next.terminal.state === 'stopped') {
         // A binding already observed stopped right after launch means the agent
         // exited before verification — the launching-state poll never starts,
         // so surface the failure here instead of reverting silently.
         clearFeedback()
-        setError(t('resume.notVerified'))
+        reportError(t('resume.notVerified'))
       }
     } catch (err) {
       clearFeedback()
-      setError(errorMessage(err, t))
+      reportError(errorMessage(err, t))
     } finally {
       setBusy(false)
     }
@@ -193,9 +204,9 @@ export default function ResumeTerminalControl({ session }: Props) {
     setError('')
     try {
       const result = await focusSessionTerminal(session.id, session.agent_type)
-      setFeedback(result.foreground ? t('resume.focused') : t('resume.tabSelected'))
+      reportFeedback(result.foreground ? t('resume.focused') : t('resume.tabSelected'), result.foreground ? 'success' : 'info')
     } catch (err) {
-      setError(errorMessage(err, t))
+      reportError(errorMessage(err, t))
     } finally {
       setBusy(false)
     }
@@ -206,10 +217,10 @@ export default function ResumeTerminalControl({ session }: Props) {
       const current = plan ?? await refresh()
       if (!current.command) throw new Error('command unavailable')
       await navigator.clipboard.writeText(current.command)
-      setFeedback(t('resume.commandCopied'))
+      reportFeedback(t('resume.commandCopied'), 'success')
       closeMenu(false)
     } catch (err) {
-      setError(errorMessage(err, t))
+      reportError(errorMessage(err, t))
     }
   }
 
@@ -279,16 +290,20 @@ export default function ResumeTerminalControl({ session }: Props) {
       >
         ▾
       </button>
-      {(error || feedback) && (
-        <span
-          role="status"
-          aria-live="polite"
+      {!onNotice && !menuOpen && (error || feedback) && (
+        <div
+          role={error ? 'alert' : 'status'}
+          aria-live={error ? 'assertive' : 'polite'}
           data-testid="resume-feedback"
           title={error || feedback}
-          className={`ml-2 max-w-[16rem] truncate text-meta ${error ? 'text-[var(--error)]' : 'text-[var(--accent-green)]'}`}
+          className={`pointer-events-none absolute left-0 top-full z-[var(--z-dropdown)] mt-1 max-w-[18rem] truncate rounded-md border bg-[var(--bg-surface)] px-2.5 py-1 text-meta shadow-md ${
+            error
+              ? 'border-[var(--error)]/40 text-[var(--error)]'
+              : 'border-[var(--accent-green)]/40 text-[var(--accent-green)]'
+          }`}
         >
           {error || feedback}
-        </span>
+        </div>
       )}
       {menuOpen && plan && createPortal(
         <div

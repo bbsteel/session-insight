@@ -13,17 +13,34 @@ export function sessionSelectionKey(s: Pick<SessionSummary, 'id' | 'agent_type'>
   return `${s.agent_type}:${s.id}`
 }
 
+export type ExportPreferredInput =
+  | Pick<SessionSummary, 'id' | 'agent_type'>
+  | ReadonlyArray<Pick<SessionSummary, 'id' | 'agent_type'>>
+  | null
+  | undefined
+
 /**
- * Initial export selection: only the focused sidebar session when it is in
- * the offered list; otherwise empty. Never pre-selects the whole list.
+ * Initial export selection: pre-checks the focused sidebar session (single
+ * session) or an explicit batch selection when present in `sessions`;
+ * otherwise empty. Never implicitly pre-selects the whole filtered list.
  */
 export function initialExportSelection(
   sessions: Pick<SessionSummary, 'id' | 'agent_type'>[],
-  preferred?: Pick<SessionSummary, 'id' | 'agent_type'> | null,
+  preferred?: ExportPreferredInput,
 ): string[] {
-  if (!preferred?.id || !preferred.agent_type) return []
-  const key = sessionSelectionKey(preferred)
-  return sessions.some(s => sessionSelectionKey(s) === key) ? [key] : []
+  if (!preferred) return []
+  const offeredKeys = new Set(sessions.map(sessionSelectionKey))
+  const candidates = Array.isArray(preferred) ? preferred : [preferred]
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const candidate of candidates) {
+    if (!candidate?.id || !candidate.agent_type) continue
+    const key = sessionSelectionKey(candidate)
+    if (!offeredKeys.has(key) || seen.has(key)) continue
+    seen.add(key)
+    result.push(key)
+  }
+  return result
 }
 
 /** Sidebar badge line for an imported session: "imported · <host>". */

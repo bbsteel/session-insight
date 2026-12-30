@@ -63,6 +63,7 @@ interface ModelFilterProps {
   models: ModelEntry[]
   selected: string
   onSelect: (model: string) => void
+  compact?: boolean
 }
 
 const MODEL_ICONS: Record<string, string> = {
@@ -171,7 +172,7 @@ function ModelIcon({ meta, size = 16 }: { meta: Pick<ModelMeta, 'id' | 'iconKey'
   )
 }
 
-export default function ModelFilter({ models, selected, onSelect }: ModelFilterProps) {
+export default function ModelFilter({ models, selected, onSelect, compact = false }: ModelFilterProps) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -283,14 +284,75 @@ export default function ModelFilter({ models, selected, onSelect }: ModelFilterP
 
   if (models.length === 0) return null
 
-  return (
-    <div className="px-4 pb-2 flex-shrink-0">
-      <div ref={containerRef} className="relative">
+  const triggerTitle = providerLabel
+    ? `${selected ? label : t('filter.allModels')} · ${providerLabel} (${count})`
+    : `${selected ? label : t('filter.allModels')} (${count})`
+
+  const content = (
+    <div ref={containerRef} className={compact ? 'relative min-w-0 flex-1' : 'relative'}>
+      {compact ? (
+        <div
+          className={`flex h-7 w-full min-w-0 items-center rounded-md border transition-colors duration-fast ${
+            selected
+              ? 'border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]'
+              : 'border-[var(--border-default)] bg-[var(--bg-inset)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setOpen(v => !v)}
+            aria-expanded={open}
+            aria-haspopup="listbox"
+            title={triggerTitle}
+            data-testid="model-filter-trigger"
+            className={`flex h-full min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-helper transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-blue)] ${
+              selected ? 'rounded-l-md hover:bg-[var(--accent-blue)]/10' : 'rounded-md'
+            }`}
+          >
+            <span className="flex-shrink-0">
+              <ModelIcon meta={selected ? selectedMeta : { id: 'all-models', provider: '', label: t('filter.allModels'), iconKey: 'all-models' }} size={13} />
+            </span>
+            <span className={`min-w-0 flex-1 truncate ${selected ? 'font-medium text-[var(--accent-blue)]' : 'text-[var(--text-primary)]'}`}>
+              {selected ? label : t('filter.allModels')}
+            </span>
+            {!selected && (
+              <svg
+                className={`w-3 h-3 text-[var(--text-muted)] flex-shrink-0 transition-transform duration-fast ${open ? 'rotate-180' : ''}`}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            )}
+          </button>
+          {selected && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelect('')
+                setOpen(false)
+              }}
+              aria-label={t('filter.clearModel')}
+              title={t('filter.clearModel')}
+              data-testid="model-filter-clear"
+              className="flex h-full w-5 flex-shrink-0 items-center justify-center rounded-r-md text-[var(--accent-blue)]/80 hover:bg-[var(--accent-blue)]/15 hover:text-[var(--accent-blue)] transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-blue)]"
+            >
+              &times;
+            </button>
+          )}
+        </div>
+      ) : (
         <button
           type="button"
           onClick={() => setOpen(v => !v)}
           aria-expanded={open}
           aria-haspopup="listbox"
+          data-testid="model-filter-trigger"
           className="w-full h-9 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-inset)] text-body text-[var(--text-primary)] flex items-center gap-2 transition-colors duration-fast hover:bg-[var(--bg-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
           title={providerLabel ? `${selected ? label : t('filter.allModels')} · ${providerLabel}` : undefined}
         >
@@ -319,125 +381,126 @@ export default function ModelFilter({ models, selected, onSelect }: ModelFilterP
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </button>
+      )}
 
-        {open && panelRect && (
-          <div
-            style={{ position: 'fixed', left: panelRect.left, top: panelRect.top, width: panelRect.width, maxHeight: panelRect.maxHeight }}
-            className="z-[var(--z-dropdown)] flex flex-col rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg"
-          >
-            <div className="p-1.5 border-b border-[var(--border-default)]">
-              <div className="relative">
-                <svg className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-[var(--text-muted)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-                <input
-                  ref={searchRef}
-                  type="text"
-                  placeholder={t('filter.searchModels')}
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  className="w-full h-7 rounded border border-[var(--border-default)] bg-[var(--bg-inset)] pl-6 pr-2 text-helper text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-blue)] focus:outline-hidden focus:ring-1 focus:ring-[var(--accent-blue)]/30"
-                />
-              </div>
+      {open && panelRect && (
+        <div
+          style={{ position: 'fixed', left: panelRect.left, top: panelRect.top, width: panelRect.width, maxHeight: panelRect.maxHeight }}
+          className="z-[var(--z-dropdown)] flex flex-col rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-lg"
+        >
+          <div className="p-1.5 border-b border-[var(--border-default)]">
+            <div className="relative">
+              <svg className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-[var(--text-muted)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input
+                ref={searchRef}
+                type="text"
+                placeholder={t('filter.searchModels')}
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                className="w-full h-7 rounded border border-[var(--border-default)] bg-[var(--bg-inset)] pl-6 pr-2 text-helper text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-blue)] focus:outline-hidden focus:ring-1 focus:ring-[var(--accent-blue)]/30"
+              />
             </div>
+          </div>
 
-            <SortControls
-              keys={SORT_KEYS}
-              nameKey="name"
-              currentSortPref={currentSortPref}
-              onSortPrefChange={applySort}
-              groupLabel={t('filter.sort.label')}
-            />
+          <SortControls
+            keys={SORT_KEYS}
+            nameKey="name"
+            currentSortPref={currentSortPref}
+            onSortPrefChange={applySort}
+            groupLabel={t('filter.sort.label')}
+          />
 
-            <div
-              role="listbox"
-              aria-label={t('filter.modelsLabel')}
-              className="min-h-0 flex-1 overflow-y-auto py-1"
-            >
-              {!search.trim() && (
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={selected === ''}
-                  onClick={() => pick('')}
-                  className={`w-full px-2.5 py-2 flex items-center gap-2 text-left transition-colors duration-fast ${
-                    selected === '' ? 'bg-[var(--bg-surface-selected)]' : 'hover:bg-[var(--bg-surface-hover)]'
-                  }`}
-                >
-                  <span className="text-[var(--text-muted)] flex-shrink-0">
-                    <ModelIcon meta={{ id: 'all-models', provider: '', label: t('filter.allModels'), iconKey: 'all-models' }} size={18} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body text-[var(--text-primary)]">{t('filter.allModels')}</span>
-                  </span>
-                  <span className="ml-auto text-helper text-[var(--text-muted)] flex-shrink-0 tabular-nums">{total}</span>
-                </button>
-              )}
+          <div
+            role="listbox"
+            aria-label={t('filter.modelsLabel')}
+            className="min-h-0 flex-1 overflow-y-auto py-1"
+          >
+            {!search.trim() && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected === ''}
+                onClick={() => pick('')}
+                className={`w-full px-2.5 py-2 flex items-center gap-2 text-left transition-colors duration-fast ${
+                  selected === '' ? 'bg-[var(--bg-surface-selected)]' : 'hover:bg-[var(--bg-surface-hover)]'
+                }`}
+              >
+                <span className="text-[var(--text-muted)] flex-shrink-0">
+                  <ModelIcon meta={{ id: 'all-models', provider: '', label: t('filter.allModels'), iconKey: 'all-models' }} size={18} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-body text-[var(--text-primary)]">{t('filter.allModels')}</span>
+                </span>
+                <span className="ml-auto text-helper text-[var(--text-muted)] flex-shrink-0 tabular-nums">{total}</span>
+              </button>
+            )}
 
-              <div className="grid gap-0.5 px-1" style={{ gridTemplateColumns: `repeat(${columnCount}, 1fr)` }}>
-                {tileRows.map((row, rowIndex) => (
-                  <Fragment key={rowIndex}>
-                    {row.map(model => {
-                      const isExpanded = expandedModelKeys.has(model.key) || autoExpandedKeys.has(model.key)
-                      const isSelected = selected === model.key || model.providers.some(p => p.key === selected)
-                      const hasMultipleProviders = model.providers.length > 1
-                      return (
+            <div className="grid gap-0.5 px-1" style={{ gridTemplateColumns: `repeat(${columnCount}, 1fr)` }}>
+              {tileRows.map((row, rowIndex) => (
+                <Fragment key={rowIndex}>
+                  {row.map(model => {
+                    const isExpanded = expandedModelKeys.has(model.key) || autoExpandedKeys.has(model.key)
+                    const isSelected = selected === model.key || model.providers.some(p => p.key === selected)
+                    const hasMultipleProviders = model.providers.length > 1
+                    return (
+                      <div
+                        key={model.key}
+                        className="relative min-w-0"
+                      >
                         <div
-                          key={model.key}
-                          className="relative min-w-0"
+                          role="option"
+                          aria-selected={isSelected}
+                          tabIndex={0}
+                          onClick={() => pick(model.key)}
+                          onKeyDown={e => {
+                            if (e.target !== e.currentTarget) return
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              pick(model.key)
+                            }
+                          }}
+                          title={`${providerLine(model)} / ${model.label}`}
+                          className={`px-2 py-1 flex items-center gap-2 text-left rounded cursor-pointer transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
+                            isSelected
+                              ? 'bg-[var(--bg-surface-selected)]'
+                              : isExpanded
+                                ? 'bg-[var(--bg-surface-hover)]'
+                                : 'hover:bg-[var(--bg-surface-hover)]'
+                          } ${hasMultipleProviders ? 'pb-5' : ''}`}
                         >
-                          <div
-                            role="option"
-                            aria-selected={isSelected}
-                            tabIndex={0}
-                            onClick={() => pick(model.key)}
-                            onKeyDown={e => {
-                              if (e.target !== e.currentTarget) return
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault()
-                                pick(model.key)
-                              }
-                            }}
-                            title={`${providerLine(model)} / ${model.label}`}
-                            className={`px-2 py-1 flex items-center gap-2 text-left rounded cursor-pointer transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] ${
-                              isSelected
-                                ? 'bg-[var(--bg-surface-selected)]'
-                                : isExpanded
-                                  ? 'bg-[var(--bg-surface-hover)]'
-                                  : 'hover:bg-[var(--bg-surface-hover)]'
-                            } ${hasMultipleProviders ? 'pb-5' : ''}`}
-                          >
-                            <span className="flex-shrink-0"><ModelIcon meta={model} size={20} /></span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-body text-[var(--text-primary)]">{model.label}</span>
-                              {!hasMultipleProviders && (
-                                <span className="block truncate text-helper text-[var(--text-muted)]">{providerLine(model)}</span>
-                              )}
-                            </span>
-                            <span className="ml-auto text-helper text-[var(--text-muted)] flex-shrink-0 tabular-nums">{model.session_count}</span>
-                          </div>
-                          {hasMultipleProviders && (
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              aria-label={t('filter.toggleProviders', { model: model.label })}
-                              title={t('filter.toggleProviders', { model: model.label })}
-                              onClick={() => toggleProviders(model.key)}
-                              className="absolute bottom-1 left-7 inline-flex max-w-[calc(100%-2rem)] items-center gap-0.5 rounded px-1 text-helper font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-inset)] transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-                            >
-                              <span className="truncate">{providerLine(model)}</span>
-                              <svg
-                                className={`w-3 h-3 flex-shrink-0 transition-transform duration-fast ${isExpanded ? 'rotate-90' : ''}`}
-                                viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-                                aria-hidden="true"
-                              >
-                                <polyline points="9 6 15 12 9 18" />
-                              </svg>
-                            </button>
-                          )}
+                          <span className="flex-shrink-0"><ModelIcon meta={model} size={20} /></span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-body text-[var(--text-primary)]">{model.label}</span>
+                            {!hasMultipleProviders && (
+                              <span className="block truncate text-helper text-[var(--text-muted)]">{providerLine(model)}</span>
+                            )}
+                          </span>
+                          <span className="ml-auto text-helper text-[var(--text-muted)] flex-shrink-0 tabular-nums">{model.session_count}</span>
                         </div>
-                      )
-                    })}
+                        {hasMultipleProviders && (
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            aria-label={t('filter.toggleProviders', { model: model.label })}
+                            title={t('filter.toggleProviders', { model: model.label })}
+                            onClick={() => toggleProviders(model.key)}
+                            className="absolute bottom-1 left-7 inline-flex max-w-[calc(100%-2rem)] items-center gap-0.5 rounded px-1 text-helper font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-inset)] transition-colors duration-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                          >
+                            <span className="truncate">{providerLine(model)}</span>
+                            <svg
+                              className={`w-3 h-3 flex-shrink-0 transition-transform duration-fast ${isExpanded ? 'rotate-90' : ''}`}
+                              viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <polyline points="9 6 15 12 9 18" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
                   {/*
                     Expanded providers render as a full-width strip DIRECTLY
                     BELOW the model tile's row: distinct background, an
@@ -483,13 +546,20 @@ export default function ModelFilter({ models, selected, onSelect }: ModelFilterP
               ))}
             </div>
 
-              {visibleModels.length === 0 && (
-                <div className="px-2.5 py-3 text-center text-helper text-[var(--text-muted)]">{t('filter.noModels')}</div>
-              )}
-            </div>
+            {visibleModels.length === 0 && (
+              <div className="px-2.5 py-3 text-center text-helper text-[var(--text-muted)]">{t('filter.noModels')}</div>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
+    </div>
+  )
+
+  if (compact) return content
+
+  return (
+    <div className="px-4 pb-2 flex-shrink-0">
+      {content}
     </div>
   )
 }
